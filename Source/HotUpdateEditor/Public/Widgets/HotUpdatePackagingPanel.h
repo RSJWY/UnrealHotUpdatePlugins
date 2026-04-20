@@ -7,8 +7,6 @@
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/Input/SComboBox.h"
 #include "Widgets/Input/SSpinBox.h"
-#include "Widgets/Views/SListView.h"
-#include "Widgets/Views/STableRow.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "HotUpdateEditorTypes.h"
 
@@ -17,8 +15,8 @@ class UHotUpdatePackagingCallbackHandler;
 class SProgressBar;
 
 /**
- * 热更新打包面板
- * 优化后的更新版本界面
+ * 热更新打包面板（更新版本）
+ * 仅支持从项目打包配置读取资源列表
  */
 class HOTUPDATEEDITOR_API SHotUpdatePackagingPanel : public SCompoundWidget
 {
@@ -31,12 +29,6 @@ public:
 
 	/** 清理 Root 引用 */
 	void CleanupRootReferences();
-
-	/** 设置要打包的资源路径 */
-	void SetAssetPaths(const TArray<FString>& InPaths);
-
-	/** 设置打包类型 */
-	void SetPackageType(EHotUpdatePackageType InType);
 
 	/** 打包完成回调 */
 	void OnPackagingComplete(const FHotUpdatePackageResult& Result);
@@ -51,7 +43,7 @@ private:
 	/** 创建左侧配置面板 */
 	TSharedRef<SWidget> CreateLeftPanel();
 
-	/** 创建右侧资源和进度面板 */
+	/** 创建右侧信息与进度面板 */
 	TSharedRef<SWidget> CreateRightPanel();
 
 	/** 创建基础配置区域 */
@@ -63,14 +55,8 @@ private:
 	/** 创建增量打包配置区域 */
 	TSharedRef<SWidget> CreateIncrementalSettings();
 
-	/** 创建资源列表区域 */
-	TSharedRef<SWidget> CreateAssetList();
-
 	/** 创建进度和操作区域 */
 	TSharedRef<SWidget> CreateProgressAndActions();
-
-	/** 关闭窗口 */
-	FReply OnCloseClicked();
 
 	/** 开始打包 */
 	FReply OnPackageClicked();
@@ -87,9 +73,6 @@ private:
 	/** 是否正在打包 */
 	bool IsPackaging() const { return bIsPackaging; }
 
-	/** 获取资源信息文本 */
-	FText GetAssetInfoText() const;
-
 	/** 平台选择相关 */
 	TSharedRef<SWidget> GeneratePlatformComboBoxItem(TSharedPtr<EHotUpdatePlatform> InItem);
 	void OnPlatformSelected(TSharedPtr<EHotUpdatePlatform> InItem, ESelectInfo::Type SelectInfo);
@@ -101,11 +84,6 @@ private:
 	FText GetSelectedAndroidTextureFormatText() const;
 	EVisibility GetAndroidTextureFormatVisibility() const;
 
-	/** 打包类型选择相关 */
-	TSharedRef<SWidget> GeneratePackageTypeComboBoxItem(TSharedPtr<EHotUpdatePackageType> InItem);
-	void OnPackageTypeSelected(TSharedPtr<EHotUpdatePackageType> InItem, ESelectInfo::Type SelectInfo);
-	FText GetSelectedPackageTypeText() const;
-
 	/** 分包策略选择相关 */
 	TSharedRef<SWidget> GenerateChunkStrategyComboBoxItem(TSharedPtr<EHotUpdateChunkStrategy> InItem);
 	void OnChunkStrategySelected(TSharedPtr<EHotUpdateChunkStrategy> InItem, ESelectInfo::Type SelectInfo);
@@ -113,20 +91,6 @@ private:
 
 	/** 创建分包配置区域 */
 	TSharedRef<SWidget> CreateChunkSettings();
-
-	/** 资源选择相关 */
-	FReply OnSelectAssetsClicked();
-	FReply OnSelectDirectoriesClicked();
-	FReply OnSelectNonAssetFilesClicked();
-	FReply OnClearSelectionClicked();
-	TSharedRef<ITableRow> GenerateAssetListItem(TSharedPtr<FString> InItem, const TSharedRef<STableViewBase>& OwnerTable);
-	FReply OnRemoveAssetClicked(TSharedPtr<FString> InItem);
-
-	/** 更新资源列表显示 */
-	void RefreshAssetList();
-	bool CanSelectAssets() const;
-	bool CanSelectDirectories() const;
-	bool CanSelectNonAssetFiles() const;
 
 	/** 更新进度条 */
 	void UpdateProgressBar(float Percent);
@@ -152,9 +116,6 @@ private:
 
 	/** 打包配置 */
 	FHotUpdatePackageConfig PackageConfig;
-
-	/** 资源路径列表 */
-	TArray<FString> AssetPaths;
 
 	/** 更新包构建器 */
 	TObjectPtr<UHotUpdatePatchPackageBuilder> PatchPackageBuilder;
@@ -201,21 +162,6 @@ private:
 
 	/** 当前选择的 Android 纹理格式 */
 	TSharedPtr<EHotUpdateAndroidTextureFormat> SelectedAndroidTextureFormat;
-
-	/** 打包类型下拉框 */
-	TSharedPtr<SComboBox<TSharedPtr<EHotUpdatePackageType>>> PackageTypeComboBox;
-
-	/** 打包类型选项列表 */
-	TArray<TSharedPtr<EHotUpdatePackageType>> PackageTypeOptions;
-
-	/** 当前选择的打包类型 */
-	TSharedPtr<EHotUpdatePackageType> SelectedPackageType;
-
-	/** 资源列表视图 */
-	TSharedPtr<SListView<TSharedPtr<FString>>> AssetListView;
-
-	/** 资源列表项（用于显示） */
-	TArray<TSharedPtr<FString>> AssetListItems;
 
 	/** 打包按钮 */
 	TSharedPtr<SButton> PackageButton;
