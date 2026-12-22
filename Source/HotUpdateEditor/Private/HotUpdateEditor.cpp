@@ -137,6 +137,21 @@ private:
 					HotUpdateOpenTab(0);
 				}))
 			);
+
+			UToolMenu* PlayToolBar = UToolMenus::Get()->ExtendMenu("LevelEditor.LevelEditorToolBar.PlayToolBar");
+			FToolMenuSection& ToolbarSection = PlayToolBar->FindOrAddSection("HotUpdate");
+			ToolbarSection.InsertPosition = FToolMenuInsert("Play", EToolMenuInsertType::After);
+
+			ToolbarSection.AddEntry(FToolMenuEntry::InitToolBarButton(
+				"HotUpdateToolsToolbar",
+				FUIAction(FExecuteAction::CreateLambda([this]()
+				{
+					HotUpdateOpenTab(0);
+				})),
+				LOCTEXT("HotUpdateToolbarLabel", "热更新"),
+				LOCTEXT("HotUpdateToolbarTooltip", "打开热更新工具窗口（包含打包和版本比较功能）"),
+				FSlateIcon(FAppStyle::GetAppStyleSetName(), "MainFrame.CookContent")
+			));
 		}));
 	}
 };
