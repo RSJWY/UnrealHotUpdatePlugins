@@ -72,7 +72,7 @@ TMap<int32, FAssetManagerChunkInfo> UHotUpdateAssetManager::BuildChunkMap(const 
 				{
 					for (const auto& Pair : (*MappingObj)->Values)
 					{
-						ChunkMapping.Add(Pair.Key, (int32)Pair.Value->AsNumber());
+						ChunkMapping.Add(FString(*Pair.Key), (int32)Pair.Value->AsNumber());
 					}
 				}
 
