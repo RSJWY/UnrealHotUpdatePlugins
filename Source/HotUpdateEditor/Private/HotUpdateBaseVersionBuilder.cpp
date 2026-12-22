@@ -836,6 +836,29 @@ bool FHotUpdateBaseVersionBuilder::CheckBuildOutput(const FString& OutputDir, FS
 		}
 		break;
 
+	case EHotUpdatePlatform::Linux:
+		{
+			// Linux 输出在 OutputDir/Linux/ 目录下，可执行文件无扩展名，入口脚本为 {ProjectName}.sh
+			FString PlatformSubDir = FPaths::Combine(OutputDir, HotUpdateUtils::GetPlatformString(CurrentConfig.Platform));
+			TArray<FString> FoundFiles;
+			PlatformFile.FindFilesRecursively(FoundFiles, *PlatformSubDir, TEXT("sh"));
+
+			if (FoundFiles.Num() > 0)
+			{
+				OutExecutablePath = FoundFiles[0];
+				return true;
+			}
+
+			// 也检查直接在 OutputDir 下
+			PlatformFile.FindFilesRecursively(FoundFiles, *OutputDir, TEXT("sh"));
+			if (FoundFiles.Num() > 0)
+			{
+				OutExecutablePath = FoundFiles[0];
+				return true;
+			}
+		}
+		break;
+
 	default:
 		break;
 	}

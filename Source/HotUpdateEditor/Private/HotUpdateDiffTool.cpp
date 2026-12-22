@@ -201,13 +201,29 @@ FString FHotUpdateDiffTool::FindFileManifestPath(const FString& VersionDirectory
 	FPaths::NormalizeDirectoryName(NormalizedDir);
 	NormalizedDir.ReplaceInline(TEXT("\\"), TEXT("/"));
 
-	// 查找顺序
-	TArray<FString> SearchPaths = {
-		NormalizedDir / TEXT("Windows") / TEXT("filemanifest.json"),
-		NormalizedDir / TEXT("filemanifest.json"),
-		NormalizedDir / TEXT("Windows") / TEXT("manifest.json"),
-		NormalizedDir / TEXT("manifest.json")
+	// 查找顺序：各平台子目录（Windows 优先，保持已有目录结构的查找结果不变）→ 版本根目录
+	// filemanifest.json 整体优先于 manifest.json
+	const TArray<FString> PlatformDirs = {
+		TEXT("Windows"),
+		TEXT("Android"),
+		TEXT("Android_ASTC"),
+		TEXT("Android_ETC2"),
+		TEXT("Android_DXT"),
+		TEXT("IOS"),
+		TEXT("Linux")
 	};
+
+	TArray<FString> SearchPaths;
+	for (const FString& PlatformDir : PlatformDirs)
+	{
+		SearchPaths.Add(NormalizedDir / PlatformDir / TEXT("filemanifest.json"));
+	}
+	SearchPaths.Add(NormalizedDir / TEXT("filemanifest.json"));
+	for (const FString& PlatformDir : PlatformDirs)
+	{
+		SearchPaths.Add(NormalizedDir / PlatformDir / TEXT("manifest.json"));
+	}
+	SearchPaths.Add(NormalizedDir / TEXT("manifest.json"));
 
 	for (const FString& SearchPath : SearchPaths)
 	{

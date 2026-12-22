@@ -39,7 +39,9 @@ enum class EHotUpdatePlatform : uint8
 {
 	Windows         UMETA(DisplayName = "Windows (PC)"),
 	Android         UMETA(DisplayName = "Android"),
-	IOS             UMETA(DisplayName = "iOS")
+	IOS             UMETA(DisplayName = "iOS"),
+	// 新增平台必须追加在末尾：版本注册表按枚举索引持久化（见 FHotUpdateVersionManager）
+	Linux           UMETA(DisplayName = "Linux")
 };
 
 /**

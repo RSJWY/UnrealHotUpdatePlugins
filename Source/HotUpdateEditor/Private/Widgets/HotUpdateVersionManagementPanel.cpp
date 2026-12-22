@@ -124,6 +124,7 @@ void SHotUpdateVersionManagementPanel::Construct(const FArguments& InArgs)
 	PlatformOptions.Add(MakeShareable(new EHotUpdatePlatform(EHotUpdatePlatform::Windows)));
 	PlatformOptions.Add(MakeShareable(new EHotUpdatePlatform(EHotUpdatePlatform::Android)));
 	PlatformOptions.Add(MakeShareable(new EHotUpdatePlatform(EHotUpdatePlatform::IOS)));
+	PlatformOptions.Add(MakeShareable(new EHotUpdatePlatform(EHotUpdatePlatform::Linux)));
 	SelectedPlatform = PlatformOptions[0]; // 默认 Windows
 
 	ChildSlot
@@ -280,6 +281,9 @@ TSharedRef<SWidget> SHotUpdateVersionManagementPanel::GeneratePlatformComboBoxIt
 		case EHotUpdatePlatform::IOS:
 			PlatformText = LOCTEXT("PlatformIOS", "iOS");
 			break;
+		case EHotUpdatePlatform::Linux:
+			PlatformText = LOCTEXT("PlatformLinux", "Linux");
+			break;
 		}
 	}
 
@@ -307,6 +311,8 @@ FText SHotUpdateVersionManagementPanel::GetSelectedPlatformText() const
 			return LOCTEXT("PlatformAndroid", "Android");
 		case EHotUpdatePlatform::IOS:
 			return LOCTEXT("PlatformIOS", "iOS");
+		case EHotUpdatePlatform::Linux:
+			return LOCTEXT("PlatformLinux", "Linux");
 		}
 	}
 	return LOCTEXT("PlatformUnknown", "未知");

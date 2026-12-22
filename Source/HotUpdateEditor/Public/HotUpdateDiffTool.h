@@ -32,8 +32,9 @@ public:
 
 	/**
 	 * 在版本目录中查找 filemanifest.json 文件路径
-	 * 查找顺序：1) VersionDir/Windows/filemanifest.json 2) VersionDir/filemanifest.json
-	 * 如果找不到 filemanifest.json，回退查找 manifest.json
+	 * 查找顺序：1) VersionDir/{平台目录}/filemanifest.json（Windows、Android、Android_ASTC、Android_ETC2、Android_DXT、IOS、Linux）
+	 *           2) VersionDir/filemanifest.json
+	 * 如果找不到 filemanifest.json，按同样顺序回退查找 manifest.json
 	 * @param VersionDirectory 版本目录路径
 	 * @return 找到的 manifest 文件路径，找不到返回空字符串
 	 */

@@ -13,14 +13,14 @@ namespace HotUpdateUtils
 	/**
 	 * 将平台枚举转换为显示名称字符串
 	 * @param Platform 平台枚举值
-	 * @return 平台显示名称 ("Windows", "Android", "IOS")
+	 * @return 平台显示名称 ("Windows", "Android", "IOS", "Linux")
 	 */
 	HOTUPDATEEDITOR_API FString GetPlatformString(EHotUpdatePlatform Platform);
 
 	/**
 	 * 将平台枚举转换为目录名称字符串
 	 * @param Platform 平台枚举值
-	 * @return 平台目录名称 ("Win64", "Android", "IOS")
+	 * @return 平台目录名称 ("Win64", "Android", "IOS", "Linux")
 	 */
 	HOTUPDATEEDITOR_API FString GetPlatformDirectoryName(EHotUpdatePlatform Platform);
 

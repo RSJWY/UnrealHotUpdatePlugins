@@ -21,6 +21,8 @@ FString HotUpdateUtils::GetPlatformString(EHotUpdatePlatform Platform)
 		return TEXT("Android");
 	case EHotUpdatePlatform::IOS:
 		return TEXT("IOS");
+	case EHotUpdatePlatform::Linux:
+		return TEXT("Linux");
 	default:
 		return TEXT("Windows");
 	}
@@ -36,6 +38,9 @@ FString HotUpdateUtils::GetPlatformDirectoryName(EHotUpdatePlatform Platform)
 		return TEXT("Android");
 	case EHotUpdatePlatform::IOS:
 		return TEXT("IOS");
+	case EHotUpdatePlatform::Linux:
+		// UAT -targetplatform / UBT 平台名
+		return TEXT("Linux");
 	default:
 		return TEXT("Win64");
 	}
@@ -195,6 +200,8 @@ FText HotUpdateUtils::GetPlatformDisplayName(EHotUpdatePlatform Platform)
 		return LOCTEXT("PlatformAndroid", "Android");
 	case EHotUpdatePlatform::IOS:
 		return LOCTEXT("PlatformIOS", "iOS");
+	case EHotUpdatePlatform::Linux:
+		return LOCTEXT("PlatformLinux", "Linux");
 	default:
 		return LOCTEXT("PlatformWindows", "Windows");
 	}

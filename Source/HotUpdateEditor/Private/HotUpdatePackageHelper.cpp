@@ -35,9 +35,14 @@ bool FHotUpdatePackageHelper::CompileProject(EHotUpdatePlatform Platform)
 
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("执行编译: dotnet %s"), *Params);
 
+#if PLATFORM_WINDOWS
 	const FString CommandLine = FString::Printf(TEXT("/c dotnet %s"), *Params);
 
 	FMonitoredProcess Process(TEXT("cmd.exe"), CommandLine, true);
+#else
+	// Linux/Mac 主机没有 cmd.exe，直接调用 dotnet
+	FMonitoredProcess Process(TEXT("dotnet"), Params, true);
+#endif
 
 	Process.OnOutput().BindLambda([](const FString& Output)
 	{
@@ -81,6 +86,13 @@ bool FHotUpdatePackageHelper::CookAssets(EHotUpdatePlatform Platform, const TArr
 	FString ExePath = FPaths::ConvertRelativePathToFull(EngineDir / TEXT("Binaries/Win64/UnrealEditor-Cmd.exe"));
 #elif PLATFORM_MAC
 	FString ExePath = FPaths::ConvertRelativePathToFull(EngineDir / TEXT("Binaries/Mac/UnrealEditor-Cmd"));
+#elif PLATFORM_LINUX
+	// Linux 主机没有 UnrealEditor-Cmd（UAT 同样会去掉 -Cmd 后缀），直接使用 UnrealEditor
+	FString ExePath = FPaths::ConvertRelativePathToFull(EngineDir / TEXT("Binaries/Linux/UnrealEditor"));
+	if (!FPaths::FileExists(ExePath))
+	{
+		ExePath = FPaths::ConvertRelativePathToFull(EngineDir / TEXT("Binaries/Linux/UnrealEditor-Cmd"));
+	}
 #else
 	FString ExePath = FPaths::ConvertRelativePathToFull(EngineDir / TEXT("Binaries/Win64/UnrealEditor-Cmd.exe"));
 #endif
@@ -561,6 +573,8 @@ FString FHotUpdatePackageHelper::GetPlatformDirName(const EHotUpdatePlatform Pla
 		}
 	case EHotUpdatePlatform::IOS:
 		return TEXT("IOS");
+	case EHotUpdatePlatform::Linux:
+		return TEXT("Linux");
 	default:
 		return TEXT("Windows");
 	}

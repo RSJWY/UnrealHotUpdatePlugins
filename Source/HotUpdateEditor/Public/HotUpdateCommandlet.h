@@ -18,7 +18,7 @@
 		 * -mode           打包模式: base(完整exe/apk基础包), patch(热更包)
 		 * -version        版本号 (如 1.0.0)
 		 * -baseversion    基础版本号 (热更包需要)
-		 * -platform       目标平台: Windows, Android, IOS
+		 * -platform       目标平台: Windows, Android, IOS, Linux
 		 * -output         输出目录路径
 		 * -manifest       基础版本Manifest文件路径 (热更包需要)
 		 * -shipping       是否为发布版本构建 (base 模式)

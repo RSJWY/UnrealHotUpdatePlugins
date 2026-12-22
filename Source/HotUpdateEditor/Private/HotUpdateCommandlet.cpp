@@ -193,7 +193,7 @@ void UHotUpdateCommandlet::ShowHelp()
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -mode                 打包模式: base(完整exe/apk基础包), patch(热更包)"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -version              版本号 (如 1.0.0)"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -baseversion          基础版本号 (热更包需要)"));
-	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -platform             目标平台: Windows, Android, IOS"));
+	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -platform             目标平台: Windows, Android, IOS, Linux"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -output               输出目录路径"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -manifest             基础版本Manifest文件路径 (热更包需要)"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -shipping             是否为发布版本构建 (base 模式)"));
@@ -441,6 +441,10 @@ EHotUpdatePlatform UHotUpdateCommandlet::ParsePlatform(const FString& InPlatform
 	else if (LowerPlatform == TEXT("ios") || LowerPlatform == TEXT("iphone"))
 	{
 		return EHotUpdatePlatform::IOS;
+	}
+	else if (LowerPlatform == TEXT("linux"))
+	{
+		return EHotUpdatePlatform::Linux;
 	}
 
 	UE_LOG(LogHotUpdateCommandlet, Warning, TEXT("未知的平台: %s, 使用默认平台 Windows"), *InPlatformStr);

@@ -161,6 +161,8 @@ FString FHotUpdateIoStoreBuilder::FindUnrealPakPath(FString& OutErrorMessage)
 	FString UnrealPakPath = FPaths::Combine(EngineDir, TEXT("Binaries/Win64/UnrealPak.exe"));
 #elif PLATFORM_MAC
 	FString UnrealPakPath = FPaths::Combine(EngineDir, TEXT("Binaries/Mac/UnrealPak"));
+#elif PLATFORM_LINUX
+	FString UnrealPakPath = FPaths::Combine(EngineDir, TEXT("Binaries/Linux/UnrealPak"));
 #else
 	FString UnrealPakPath = FPaths::Combine(EngineDir, TEXT("Binaries/Win64/UnrealPak.exe"));
 #endif
