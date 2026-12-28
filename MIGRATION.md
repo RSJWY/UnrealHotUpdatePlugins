@@ -17,14 +17,22 @@ GameDefaultMap=/HotUpdatePlugin/Maps/Start.Start
 > 不建议把热更相关的地图、GameMode 或业务资源硬引用到 `GameInstance`、原生 `GameMode/PlayerController` 默认属性中；主游戏资源在热更完成前不要加载。
 
 ### 3. 设置目标主地图与服务器地址
-在 `Config/DefaultGame.ini` 中（或在编辑器 **Project Settings → Hot Update Settings** 中配置）：
+运行时配置统一放在独立的散文件 `HotUpdate/HotUpdate.ini` 中（不走 `DefaultGame.ini` / Project Settings，不会被打入 pak）：
+
+- **路径**：优先为 `FPaths::ProjectDir()/HotUpdate/HotUpdate.ini`（编辑器下为 `<工程根>/HotUpdate/HotUpdate.ini`，Windows 打包后为 `<包根>/<项目名>/HotUpdate/HotUpdate.ini`）。
+- **自动创建与绝不覆写**：首次运行读取配置时，如果主路径和回退路径（`ProjectSavedDir()/HotUpdate/HotUpdate.ini`，用于安装目录无写权限的情况）都不存在该文件，会按内置默认值自动创建一次；此后每次启动**只读不写**，手动删除该文件可在下次启动重新生成默认值。修改后重启游戏生效。
+- 可以先启动一次让插件生成完整 ini，再编辑其中的 `[Server]` 与 `[Launcher]` 节：
 
 ```ini
-[/Script/HotUpdate.HotUpdateSettings]
+[Server]
 ManifestUrl="http://your-server/hotpatch/latest.json"
 ResourceBaseUrl="http://your-server/hotpatch/"
+
+[Behavior]
 bAutoCheckOnStartup=True
 bAutoDownload=True
+
+[Launcher]
 TargetGameMap="/Game/YourMainMap"
 bAutoEnterTargetMap=True
 ```

@@ -16,7 +16,6 @@ public class HotUpdate : ModuleRules
 			"Engine",
 			"Json",
 			"JsonUtilities",
-			"DeveloperSettings",
 			"ControlFlows",
 			"UMG"
 		});

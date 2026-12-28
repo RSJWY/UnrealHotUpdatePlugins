@@ -3,102 +3,94 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Engine/DeveloperSettings.h"
-#include "HotUpdateSettings.generated.h"
 
 /**
- * 热更新插件设置
+ * 热更新运行时设置
+ *
+ * 唯一来源是运行时散文件 HotUpdate.ini，不走 UDeveloperSettings / DefaultGame.ini：
+ * - 首次访问时若文件不存在，按内置默认值自动创建一次；
+ * - 文件已存在时只读取，之后任何启动都不会覆写或回写该文件；
+ * - 优先路径：FPaths::ProjectDir()/HotUpdate/HotUpdate.ini
+ *   （编辑器下为 <工程根>/HotUpdate/HotUpdate.ini，Windows 打包后为 <包根>/<GameName>/HotUpdate/HotUpdate.ini），
+ *   该目录不在 Config/ 下，不会被打包流程当作引擎 ini 收进 pak；
+ * - 写权限不足（如安装到 Program Files）时回退到 FPaths::ProjectSavedDir()/HotUpdate/HotUpdate.ini。
+ *   修改 ini 后重启游戏生效；手动删除 ini 可在下次启动时按默认值重新生成。
  */
-UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Hot Update Settings"))
-class HOTUPDATE_API UHotUpdateSettings : public UDeveloperSettings
+class HOTUPDATE_API UHotUpdateSettings
 {
-	GENERATED_BODY()
-
 public:
-	UHotUpdateSettings();
+	/// 获取全局设置实例（首次调用时同步完成加载或自动创建）
+	static UHotUpdateSettings* Get();
+
+	/// 获取本地 Pak 存储完整路径
+	FString GetLocalPakFullPath() const;
+
+	/// 本次实际读取或创建的配置文件完整路径
+	const FString& GetConfigFilePath() const { return ConfigFilePath; }
+
+	/// 验证 URL 是否有效（协议格式、非空）
+	static bool ValidateUrl(const FString& Url, FString& OutErrorMessage);
 
 	// == 服务器配置 ==
 
 	/// 版本检查 URL（latest.json，返回最新版本号和 manifest 地址）
-	UPROPERTY(Config, EditAnywhere, Category = "Server", meta = (DisplayName = "Version Check URL"))
 	FString ManifestUrl;
 
-	/// 资源下载基础 URL（可包含 {version} 占位符，如 http://8.147.65.56/hotpatch/{version}/Windows/）
-	UPROPERTY(Config, EditAnywhere, Category = "Server", meta = (DisplayName = "Resource Base URL"))
+	/// 资源下载基础 URL
 	FString ResourceBaseUrl;
 
-	/// 请求超时时间（秒）
-	UPROPERTY(Config, EditAnywhere, Category = "Server", meta = (ClampMin = "1", UIMin = "5", UIMax = "60"))
+	/// 请求超时时间（秒，最小 1）
 	float RequestTimeout;
 
 	// == 下载配置 ==
 
-	/// 最大并发下载数
-	UPROPERTY(Config, EditAnywhere, Category = "Download", meta = (ClampMin = "1", ClampMax = "10", UIMin = "1", UIMax = "10"))
+	/// 最大并发下载数（1~10）
 	int32 MaxConcurrentDownloads;
 
-	/// 下载重试次数
-	UPROPERTY(Config, EditAnywhere, Category = "Download", meta = (ClampMin = "0", ClampMax = "10"))
+	/// 下载重试次数（0~10）
 	int32 MaxRetryCount;
 
-	/// 重试间隔（秒）
-	UPROPERTY(Config, EditAnywhere, Category = "Download", meta = (ClampMin = "1", ClampMax = "60"))
+	/// 重试间隔（秒，1~60）
 	float RetryInterval;
 
 	/// 是否启用断点续传
-	UPROPERTY(Config, EditAnywhere, Category = "Download")
 	bool bEnableResume;
 
-	/// 下载超时时间（秒）
-	UPROPERTY(Config, EditAnywhere, Category = "Download", meta = (ClampMin = "10"))
+	/// 下载超时时间（秒，最小 10）
 	float DownloadTimeout;
 
 	// == 存储配置 ==
 
 	/// 本地 Pak 存储相对路径
-	UPROPERTY(Config, EditAnywhere, Category = "Storage", meta = (DisplayName = "Local Pak Directory"))
 	FString LocalPakDirectory;
-	
+
 	/// 是否自动清理旧版本
-	UPROPERTY(Config, EditAnywhere, Category = "Storage")
 	bool bAutoCleanupOldVersions;
 
 	// == 行为配置 ==
 
 	/// 启动时自动检查更新
-	UPROPERTY(Config, EditAnywhere, Category = "Behavior")
 	bool bAutoCheckOnStartup;
 
 	/// 检测到更新后自动开始下载
-	UPROPERTY(Config, EditAnywhere, Category = "Behavior", meta = (EditCondition = "bAutoCheckOnStartup"))
 	bool bAutoDownload;
 
+	// == 启动器配置 ==
+
 	/// 热更启动地图完成后自动进入的主游戏地图路径（如 /Game/TopDown/Lvl_TopDown）
-	UPROPERTY(Config, EditAnywhere, Category = "Launcher", meta = (DisplayName = "Target Game Map"))
 	FString TargetGameMap;
 
 	/// 热更完成（无更新或应用成功）后是否自动进入 TargetGameMap
-	UPROPERTY(Config, EditAnywhere, Category = "Launcher", meta = (DisplayName = "Auto Enter Target Map"))
 	bool bAutoEnterTargetMap;
 
-	/// 获取本地 Pak 存储完整路径
-	FString GetLocalPakFullPath() const;
+private:
+	UHotUpdateSettings();
+	UHotUpdateSettings(const UHotUpdateSettings&) = delete;
+	UHotUpdateSettings& operator=(const UHotUpdateSettings&) = delete;
 
-	/// 获取默认设置
-	static UHotUpdateSettings* Get();
+	void LoadOrCreate();
+	void LoadFromFile(const FString& IniPath);
+	FString BuildDefaultIniContent() const;
 
-	/// 验证 URL 是否有效（协议格式、非空）
-	static bool ValidateUrl(const FString& Url, FString& OutErrorMessage);
-
-	// == 最小包模式配置（打包时使用）==
-
-	/// 是否启用最小包模式
-	UPROPERTY(Config, EditAnywhere, Category = "MinimalPackage")
-	bool bEnableMinimalPackage;
-
-	/// 必须包含的目录（这些资源将打包到 Chunk 0）
-	UPROPERTY(Config, EditAnywhere, Category = "MinimalPackage")
-	TArray<FString> WhitelistDirectories;
-
-
+	FString ConfigFilePath;
 };
