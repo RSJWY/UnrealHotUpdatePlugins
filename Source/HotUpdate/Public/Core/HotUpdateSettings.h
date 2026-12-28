@@ -73,6 +73,14 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Behavior", meta = (EditCondition = "bAutoCheckOnStartup"))
 	bool bAutoDownload;
 
+	/// 热更启动地图完成后自动进入的主游戏地图路径（如 /Game/TopDown/Lvl_TopDown）
+	UPROPERTY(Config, EditAnywhere, Category = "Launcher", meta = (DisplayName = "Target Game Map"))
+	FString TargetGameMap;
+
+	/// 热更完成（无更新或应用成功）后是否自动进入 TargetGameMap
+	UPROPERTY(Config, EditAnywhere, Category = "Launcher", meta = (DisplayName = "Auto Enter Target Map"))
+	bool bAutoEnterTargetMap;
+
 	/// 获取本地 Pak 存储完整路径
 	FString GetLocalPakFullPath() const;
 

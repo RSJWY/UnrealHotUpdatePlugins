@@ -27,6 +27,14 @@ bool UHotUpdateAssetManager::GetPackageChunkIds(
 
 	const FString PackageStr = PackageName.ToString();
 
+	// 插件自带的热更启动资源必须留在基础包 Chunk 0，保证首包启动时本地可直接加载
+	if (PackageStr.StartsWith(TEXT("/HotUpdatePlugin/")))
+	{
+		OutChunkList.Empty();
+		OutChunkList.Add(0);
+		return true;
+	}
+
 	// 引擎资源 → Chunk 0
 	if (UHotUpdateFileUtils::IsEngineAsset(PackageStr))
 	{

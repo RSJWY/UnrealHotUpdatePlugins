@@ -17,7 +17,8 @@ public class HotUpdate : ModuleRules
 			"Json",
 			"JsonUtilities",
 			"DeveloperSettings",
-			"ControlFlows"
+			"ControlFlows",
+			"UMG"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[]
@@ -25,7 +26,9 @@ public class HotUpdate : ModuleRules
 			"Projects",
 			"HTTP",
 			"PakFile",
-			"AssetRegistry"
+			"AssetRegistry",
+			"Slate",
+			"SlateCore"
 		});
 	}
 }

@@ -16,6 +16,8 @@ UHotUpdateSettings::UHotUpdateSettings()
 	, bAutoCleanupOldVersions(true)
 	, bAutoCheckOnStartup(true)
 	, bAutoDownload(true)
+	, TargetGameMap(TEXT(""))
+	, bAutoEnterTargetMap(true)
 	, bEnableMinimalPackage(false)
 {
 }
