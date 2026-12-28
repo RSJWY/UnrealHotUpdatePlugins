@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Core/HotUpdateTypes.h"
 
 /**
  * 热更新运行时设置
@@ -24,6 +25,9 @@ public:
 
 	/// 获取本地 Pak 存储完整路径
 	FString GetLocalPakFullPath() const;
+
+	/// 获取本地模式资源源目录完整路径（支持绝对路径或相对 ProjectDir 的路径）
+	FString GetLocalSourceFullPath() const;
 
 	/// 本次实际读取或创建的配置文件完整路径
 	const FString& GetConfigFilePath() const { return ConfigFilePath; }
@@ -68,6 +72,12 @@ public:
 	bool bAutoCleanupOldVersions;
 
 	// == 行为配置 ==
+
+	/// 更新模式：Online 联机下载 / Local 本地拷贝
+	EHotUpdateMode UpdateMode;
+
+	/// 本地模式资源目录（手动拷贝的 latest.json / 版本目录或 manifest.json 所在目录）
+	FString LocalSourceDirectory;
 
 	/// 启动时自动检查更新
 	bool bAutoCheckOnStartup;

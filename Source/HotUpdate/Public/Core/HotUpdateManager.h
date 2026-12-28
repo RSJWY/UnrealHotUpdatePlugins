@@ -3,6 +3,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include <atomic>
+#include "Containers/Ticker.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "ControlFlow.h"
 #include "Core/HotUpdateTypes.h"
@@ -60,6 +62,14 @@ public:
 	/// 应用更新（挂载 Pak）
 	UFUNCTION(BlueprintCallable, Category = "HotUpdate|Main")
 	bool ApplyUpdate();
+
+	/// 设置更新模式（在 CheckForUpdate 前调用；忙碌状态下不可切换）
+	UFUNCTION(BlueprintCallable, Category = "HotUpdate|Main")
+	void SetUpdateMode(EHotUpdateMode NewMode);
+
+	/// 获取当前更新模式
+	UFUNCTION(BlueprintPure, Category = "HotUpdate|Main")
+	EHotUpdateMode GetUpdateMode() const { return ActiveUpdateMode; }
 
 	// == 状态查询 ==
 
@@ -130,6 +140,16 @@ protected:
 	void HandleDownloadComplete(bool bSuccess, const FString& ErrorMessage);
 
 private:
+	/// 本地模式：从手动拷贝目录复制差异容器到本地 Pak 存储目录
+	bool StartLocalCopy();
+
+	/// 本地模式：定位并读取 latest.json / manifest.json，解析本地资源根目录
+	bool ResolveLocalManifest(
+		FString& OutManifestJson,
+		FString& OutLocalSourceRoot,
+		FString& OutLocalManifestDir,
+		FString& OutErrorMessage) const;
+
 	/// 计算增量下载列表（Container 级对比）
 	void CalculateIncrementalDownload(
 		const FHotUpdateManifest& ServerManifest,
@@ -165,6 +185,12 @@ private:
 	UPROPERTY(Transient)
 	EHotUpdateState CurrentState;
 
+	/// 当前更新模式（来自配置，可被 SetUpdateMode 覆盖）
+	EHotUpdateMode ActiveUpdateMode;
+
+	/// 本地后台复制任务的取消标记
+	TSharedPtr<std::atomic<bool>> LocalCopyCancelFlag;
+
 	/// 当前版本
 	UPROPERTY(Transient)
 	FHotUpdateVersionInfo CurrentVersion;
@@ -191,8 +217,8 @@ private:
 	/// 版本存储管理器
 	TUniquePtr<FHotUpdateVersionStorage> VersionStorage;
 
-	/// 自动检查更新的定时器句柄
-	FTimerHandle AutoCheckTimerHandle;
+	/// 自动检查更新的跨地图 Ticker 句柄（初始 Untitled 世界在 LoadMap 时销毁，不能挂在 World 定时器上）
+	FTSTicker::FDelegateHandle AutoCheckTickerHandle;
 
 	/// 缓存的服务器 Manifest（用于成功更新后保存到本地）
 	FHotUpdateManifest CachedServerManifest;
@@ -207,6 +233,8 @@ private:
 		FString LatestJsonResponse;
 		FString ManifestUrl;
 		FString ManifestJsonBody;
+		FString LocalSourceRoot;
+		FString LocalManifestDir;
 		bool bVersionCheckHasUpdate = false;
 
 		/// 重置所有中间状态
@@ -219,6 +247,8 @@ private:
 			LatestJsonResponse.Empty();
 			ManifestUrl.Empty();
 			ManifestJsonBody.Empty();
+			LocalSourceRoot.Empty();
+			LocalManifestDir.Empty();
 			bVersionCheckHasUpdate = false;
 		}
 	};

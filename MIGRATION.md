@@ -29,8 +29,14 @@ ManifestUrl="http://your-server/hotpatch/latest.json"
 ResourceBaseUrl="http://your-server/hotpatch/"
 
 [Behavior]
+; UpdateMode=Online 走 HTTP 联机更新；UpdateMode=Local 读取 LocalSourceDirectory 手动拷贝的热更资源
+UpdateMode=Online
 bAutoCheckOnStartup=True
 bAutoDownload=True
+
+[Storage]
+; Local 模式下：手动拷贝的目录（含 latest.json + <版本>/<平台>/manifest.json 与 Paks，或单份 manifest.json 目录）
+LocalSourceDirectory="LocalHotUpdate"
 
 [Launcher]
 TargetGameMap="/Game/YourMainMap"

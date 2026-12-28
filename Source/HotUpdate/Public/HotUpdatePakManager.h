@@ -5,6 +5,8 @@
 #include "CoreMinimal.h"
 #include "Core/HotUpdateTypes.h"
 
+class FPakPlatformFile;
+
 /**
  * Pak 管理器（纯 C++ 类）
  *
@@ -37,6 +39,9 @@ public:
 	static int32 CalculatePakOrder(const FHotUpdateVersionInfo& Version);
 
 private:
+	/// 获取 Pak 平台文件；非 Pak 分发（引擎未挂载首包 pak）时主动初始化并插入包装链
+	FPakPlatformFile* GetOrInitPakPlatformFile();
+
 	/// Pak 存储目录
 	FString PakDirectory;
 

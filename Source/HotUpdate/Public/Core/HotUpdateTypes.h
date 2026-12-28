@@ -23,6 +23,16 @@ enum class EHotUpdateState : uint8
 };
 
 /**
+ * 热更新模式
+ */
+UENUM(BlueprintType)
+enum class EHotUpdateMode : uint8
+{
+	Online  UMETA(DisplayName = "Online"),
+	Local   UMETA(DisplayName = "Local")
+};
+
+/**
  * 热更新错误类型
  */
 UENUM(BlueprintType)
@@ -35,7 +45,8 @@ enum class EHotUpdateError : uint8
 	ParseError          UMETA(DisplayName = "Parse Error"),
 	InvalidVersion      UMETA(DisplayName = "Invalid Version"),
 	DownloadFailed      UMETA(DisplayName = "Download Failed"),
-	VerificationFailed  UMETA(DisplayName = "Verification Failed")
+	VerificationFailed  UMETA(DisplayName = "Verification Failed"),
+	LocalSourceError    UMETA(DisplayName = "Local Source Error")
 };
 
 /**

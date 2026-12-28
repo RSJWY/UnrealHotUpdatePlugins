@@ -54,6 +54,7 @@ bool FHotUpdateVersionStorage::LoadLocalVersion(FHotUpdateVersionInfo& OutVersio
 	JsonObject->TryGetStringField(TEXT("versionString"), OutVersion.VersionString);
 	JsonObject->TryGetStringField(TEXT("platform"), OutVersion.Platform);
 	JsonObject->TryGetNumberField(TEXT("timestamp"), OutVersion.Timestamp);
+	OutVersion.bIsValid = true;
 
 	UE_LOG(LogHotUpdate, Log, TEXT("Loaded local version: %s"), *OutVersion.ToString());
 	return true;
@@ -91,6 +92,10 @@ bool FHotUpdateVersionStorage::SaveLocalVersion(const FHotUpdateVersionInfo& Ver
 
 	// 原子重命名（替换目标文件）
 	IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
+	if (PlatformFile.FileExists(*VersionFilePath))
+	{
+		PlatformFile.DeleteFile(*VersionFilePath);
+	}
 	if (!PlatformFile.MoveFile(*VersionFilePath, *TempFilePath))
 	{
 		UE_LOG(LogHotUpdate, Error, TEXT("Failed to rename temp file to: %s"), *VersionFilePath);
@@ -144,6 +149,10 @@ bool FHotUpdateVersionStorage::SaveLocalManifest(const FHotUpdateManifest& Manif
 
 	// 原子重命名（替换目标文件）
 	IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
+	if (PlatformFile.FileExists(*ManifestPath))
+	{
+		PlatformFile.DeleteFile(*ManifestPath);
+	}
 	if (!PlatformFile.MoveFile(*ManifestPath, *TempFilePath))
 	{
 		UE_LOG(LogHotUpdate, Error, TEXT("Failed to rename temp manifest to: %s"), *ManifestPath);

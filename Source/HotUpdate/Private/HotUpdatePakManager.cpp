@@ -9,6 +9,7 @@
 #include "HAL/PlatformFileManager.h"
 #include "Misc/Paths.h"
 #include "Misc/FileHelper.h"
+#include "Misc/CommandLine.h"
 
 void FHotUpdatePakManager::Initialize(const FString& InPakDirectory)
 {
@@ -24,6 +25,39 @@ void FHotUpdatePakManager::Initialize(const FString& InPakDirectory)
 	UE_LOG(LogHotUpdate, Log, TEXT("PakManager initialized. Directory: %s"), *PakDirectory);
 }
 
+FPakPlatformFile* FHotUpdatePakManager::GetOrInitPakPlatformFile()
+{
+	FPlatformFileManager& FileManager = FPlatformFileManager::Get();
+	if (IPlatformFile* Existing = FileManager.FindPlatformFile(TEXT("PakFile")))
+	{
+		return static_cast<FPakPlatformFile*>(Existing);
+	}
+
+	// 非 Pak 分发（如未启用 pak 的打包或开发运行）时，引擎不会将 PakFile 插入平台文件链；
+	// 主动初始化模块单例并插入到当前链顶层，确保 Pak / IoStore 均可正常挂载。
+	IPlatformFile* ModuleFile = FileManager.GetPlatformFile(TEXT("PakFile"));
+	FPakPlatformFile* PakFile = static_cast<FPakPlatformFile*>(ModuleFile);
+	if (!PakFile)
+	{
+		return nullptr;
+	}
+
+	IPlatformFile* LowerLevel = &FileManager.GetPlatformFile();
+	if (!PakFile->Initialize(LowerLevel, FCommandLine::Get()))
+	{
+		UE_LOG(LogHotUpdate, Error, TEXT("Failed to initialize PakPlatformFile"));
+		return nullptr;
+	}
+	if (!FileManager.InsertPlatformFile(PakFile))
+	{
+		UE_LOG(LogHotUpdate, Error, TEXT("Failed to insert PakPlatformFile into platform file chain"));
+		return nullptr;
+	}
+
+	UE_LOG(LogHotUpdate, Log, TEXT("Initialized and inserted PakPlatformFile into platform file chain"));
+	return PakFile;
+}
+
 bool FHotUpdatePakManager::MountPak(const FString& PakPath, int32 PakOrder, const FString& EncryptionKey)
 {
 	// 检查是否已挂载
@@ -33,12 +67,11 @@ bool FHotUpdatePakManager::MountPak(const FString& PakPath, int32 PakOrder, cons
 		return true;
 	}
 
-	// 获取 Pak 平台文件
-	IPlatformFile* FoundFile = FPlatformFileManager::Get().FindPlatformFile(TEXT("PakFile"));
-	FPakPlatformFile* PakPlatformFile = FoundFile ? static_cast<FPakPlatformFile*>(FoundFile) : nullptr;
+	// 获取或初始化 Pak 平台文件
+	FPakPlatformFile* PakPlatformFile = GetOrInitPakPlatformFile();
 	if (!PakPlatformFile)
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("PakPlatformFile not found"));
+		UE_LOG(LogHotUpdate, Error, TEXT("PakPlatformFile not available"));
 		return false;
 	}
 
@@ -166,7 +199,8 @@ int32 FHotUpdatePakManager::MountManifestPaks(const FHotUpdateManifest& Manifest
 
 bool FHotUpdatePakManager::UnmountPak(const FString& PakPath)
 {
-	FPakPlatformFile* PakPlatformFile = static_cast<FPakPlatformFile*>(FPlatformFileManager::Get().FindPlatformFile(TEXT("PakFile")));
+	IPlatformFile* Found = FPlatformFileManager::Get().FindPlatformFile(TEXT("PakFile"));
+	FPakPlatformFile* PakPlatformFile = Found ? static_cast<FPakPlatformFile*>(Found) : nullptr;
 	if (!PakPlatformFile)
 	{
 		return false;

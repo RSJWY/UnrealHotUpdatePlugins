@@ -73,7 +73,11 @@ void UHotUpdateStartWidget::BuildLayout()
 	UBorder* Background = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("Background"));
 	Background->SetBrushColor(FLinearColor(0.018f, 0.022f, 0.035f, 1.0f));
 	Background->SetPadding(FMargin(0.0f));
-	RootOverlay->AddChild(Background);
+	if (UOverlaySlot* BackgroundSlot = RootOverlay->AddChildToOverlay(Background))
+	{
+		BackgroundSlot->SetHorizontalAlignment(HAlign_Fill);
+		BackgroundSlot->SetVerticalAlignment(VAlign_Fill);
+	}
 
 	UOverlay* CenterOverlay = WidgetTree->ConstructWidget<UOverlay>(UOverlay::StaticClass());
 	Background->SetContent(CenterOverlay);
@@ -121,7 +125,9 @@ void UHotUpdateStartWidget::BuildLayout()
 	UHorizontalBox* ButtonRow = Cast<UHorizontalBox>(ButtonRowSlot->GetContent());
 
 	RetryButton = MakeButton(WidgetTree, ButtonRow, TEXT("重新检查"));
-	DownloadButton = MakeButton(WidgetTree, ButtonRow, TEXT("下载更新"));
+	const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
+	DownloadButton = MakeButton(WidgetTree, ButtonRow,
+		(Settings && Settings->UpdateMode == EHotUpdateMode::Local) ? TEXT("安装本地更新") : TEXT("下载更新"));
 	EnterButton = MakeButton(WidgetTree, ButtonRow, TEXT("进入游戏"));
 	DownloadButton->SetVisibility(ESlateVisibility::Collapsed);
 }
@@ -191,6 +197,8 @@ void UHotUpdateStartWidget::NativeDestruct()
 
 void UHotUpdateStartWidget::HandleStateChanged(EHotUpdateState NewState)
 {
+	const bool bLocalMode = HotUpdateManager && HotUpdateManager->GetUpdateMode() == EHotUpdateMode::Local;
+
 	if (DownloadButton)
 	{
 		DownloadButton->SetVisibility(NewState == EHotUpdateState::UpdateAvailable ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
@@ -201,13 +209,13 @@ void UHotUpdateStartWidget::HandleStateChanged(EHotUpdateState NewState)
 	case EHotUpdateState::Idle:
 		break;
 	case EHotUpdateState::CheckingVersion:
-		SetStatus(TEXT("正在检查最新版本..."));
+		SetStatus(bLocalMode ? TEXT("正在检查本地热更资源...") : TEXT("正在检查最新版本..."));
 		break;
 	case EHotUpdateState::UpdateAvailable:
-		SetStatus(TEXT("检测到新版本，准备下载"));
+		SetStatus(bLocalMode ? TEXT("检测到本地热更资源，准备安装") : TEXT("检测到新版本，准备下载"));
 		break;
 	case EHotUpdateState::Downloading:
-		SetStatus(TEXT("正在下载热更包..."));
+		SetStatus(bLocalMode ? TEXT("正在拷贝本地热更包...") : TEXT("正在下载热更包..."));
 		break;
 	case EHotUpdateState::Paused:
 		SetStatus(TEXT("下载已暂停"));
@@ -242,9 +250,19 @@ void UHotUpdateStartWidget::HandleVersionCheckComplete(const FHotUpdateVersionCh
 	}
 	else
 	{
-		SetStatus(FString::Printf(TEXT("发现新版本 %s，准备下载热更内容"), *Result.LatestVersion.ToString()));
-		DetailText->SetText(FText::FromString(FString::Printf(TEXT("待下载容器: %d 个，预计 %.2f MB"),
-			Result.UpdateContainers.Num(), Result.IncrementalDownloadSize / (1024.0 * 1024.0))));
+		const bool bLocalMode = HotUpdateManager && HotUpdateManager->GetUpdateMode() == EHotUpdateMode::Local;
+		if (bLocalMode)
+		{
+			SetStatus(FString::Printf(TEXT("发现本地热更版本 %s，准备拷贝热更内容"), *Result.LatestVersion.ToString()));
+			DetailText->SetText(FText::FromString(FString::Printf(TEXT("待复制容器: %d 个，共 %.2f MB"),
+				Result.UpdateContainers.Num(), Result.IncrementalDownloadSize / (1024.0 * 1024.0))));
+		}
+		else
+		{
+			SetStatus(FString::Printf(TEXT("发现新版本 %s，准备下载热更内容"), *Result.LatestVersion.ToString()));
+			DetailText->SetText(FText::FromString(FString::Printf(TEXT("待下载容器: %d 个，预计 %.2f MB"),
+				Result.UpdateContainers.Num(), Result.IncrementalDownloadSize / (1024.0 * 1024.0))));
+		}
 	}
 }
 

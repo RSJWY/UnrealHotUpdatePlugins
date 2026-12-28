@@ -56,6 +56,8 @@ UHotUpdateSettings::UHotUpdateSettings()
 	, DownloadTimeout(300.0f)
 	, LocalPakDirectory(TEXT("Saved/HotUpdate"))
 	, bAutoCleanupOldVersions(true)
+	, UpdateMode(EHotUpdateMode::Online)
+	, LocalSourceDirectory(TEXT("LocalHotUpdate"))
 	, bAutoCheckOnStartup(true)
 	, bAutoDownload(true)
 	, TargetGameMap(TEXT(""))
@@ -72,7 +74,18 @@ UHotUpdateSettings* UHotUpdateSettings::Get()
 
 FString UHotUpdateSettings::GetLocalPakFullPath() const
 {
-	return FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / LocalPakDirectory);
+	const FString FullPath = FPaths::IsRelative(LocalPakDirectory)
+		? FPaths::ProjectDir() / LocalPakDirectory
+		: LocalPakDirectory;
+	return FPaths::ConvertRelativePathToFull(FullPath);
+}
+
+FString UHotUpdateSettings::GetLocalSourceFullPath() const
+{
+	const FString FullPath = FPaths::IsRelative(LocalSourceDirectory)
+		? FPaths::ProjectDir() / LocalSourceDirectory
+		: LocalSourceDirectory;
+	return FPaths::ConvertRelativePathToFull(FullPath);
 }
 
 bool UHotUpdateSettings::ValidateUrl(const FString& Url, FString& OutErrorMessage)
@@ -202,7 +215,26 @@ void UHotUpdateSettings::LoadFromFile(const FString& IniPath)
 	{
 		bAutoCleanupOldVersions = BoolValue;
 	}
+	if (ConfigFile.GetString(SectionStorage, TEXT("LocalSourceDirectory"), Value) && !Value.IsEmpty())
+	{
+		LocalSourceDirectory = Value;
+	}
 
+	if (ConfigFile.GetString(SectionBehavior, TEXT("UpdateMode"), Value) && !Value.IsEmpty())
+	{
+		if (Value.Equals(TEXT("Local"), ESearchCase::IgnoreCase) || Value == TEXT("1"))
+		{
+			UpdateMode = EHotUpdateMode::Local;
+		}
+		else if (Value.Equals(TEXT("Online"), ESearchCase::IgnoreCase) || Value == TEXT("0"))
+		{
+			UpdateMode = EHotUpdateMode::Online;
+		}
+		else
+		{
+			UE_LOG(LogHotUpdate, Warning, TEXT("Unknown UpdateMode [%s] in %s, keeping default"), *Value, *IniPath);
+		}
+	}
 	if (ConfigFile.GetBool(SectionBehavior, TEXT("bAutoCheckOnStartup"), BoolValue))
 	{
 		bAutoCheckOnStartup = BoolValue;
@@ -243,7 +275,9 @@ FString UHotUpdateSettings::BuildDefaultIniContent() const
 		TEXT("\n[Storage]\n")
 		TEXT("LocalPakDirectory=\"%s\"\n")
 		TEXT("bAutoCleanupOldVersions=%s\n")
+		TEXT("LocalSourceDirectory=\"%s\"\n")
 		TEXT("\n[Behavior]\n")
+		TEXT("UpdateMode=%s\n")
 		TEXT("bAutoCheckOnStartup=%s\n")
 		TEXT("bAutoDownload=%s\n")
 		TEXT("\n[Launcher]\n")
@@ -259,6 +293,8 @@ FString UHotUpdateSettings::BuildDefaultIniContent() const
 		DownloadTimeout,
 		*LocalPakDirectory,
 		bAutoCleanupOldVersions ? TEXT("True") : TEXT("False"),
+		*LocalSourceDirectory,
+		UpdateMode == EHotUpdateMode::Local ? TEXT("Local") : TEXT("Online"),
 		bAutoCheckOnStartup ? TEXT("True") : TEXT("False"),
 		bAutoDownload ? TEXT("True") : TEXT("False"),
 		*TargetGameMap,
