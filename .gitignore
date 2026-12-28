@@ -1,0 +1,19 @@
+# UE plugin build artifacts & caches
+Binaries/
+Intermediate/
+DerivedDataCache/
+Saved/
+
+# IDE & user-specific files
+.vs/
+.idea/
+.vscode/
+*.sln
+*.slnx
+*.vsconfig
+*.user
+*.suo
+
+# OS files
+.DS_Store
+Thumbs.db
