@@ -21,6 +21,9 @@ public:
 	/// 挂载 Pak 文件
 	bool MountPak(const FString& PakPath, int32 PakOrder = 0, const FString& EncryptionKey = TEXT(""));
 
+	/// 按 Manifest 中的容器列表挂载本地 Pak/IoStore，返回成功挂载的数量
+	int32 MountManifestPaks(const FHotUpdateManifest& Manifest, const FHotUpdateVersionInfo& FallbackVersion);
+
 	/// 卸载 Pak 文件
 	bool UnmountPak(const FString& PakPath);
 

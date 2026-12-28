@@ -121,6 +121,49 @@ bool FHotUpdatePakManager::MountPak(const FString& PakPath, int32 PakOrder, cons
 	return bSuccess;
 }
 
+int32 FHotUpdatePakManager::MountManifestPaks(const FHotUpdateManifest& Manifest, const FHotUpdateVersionInfo& FallbackVersion)
+{
+	int32 MountedCount = 0;
+
+	for (const FHotUpdateContainerInfo& Container : Manifest.Containers)
+	{
+		// 各容器从自己版本目录挂载，用自己的版本计算挂载顺序
+		const FString ContainerPakDir = Container.Version.IsEmpty() ? PakDirectory / FallbackVersion.ToString() : PakDirectory / Container.Version;
+		const FHotUpdateVersionInfo ContainerVersion = Container.Version.IsEmpty() ? FallbackVersion : FHotUpdateVersionInfo::FromString(Container.Version);
+		const int32 PakOrder = CalculatePakOrder(ContainerVersion);
+
+		if (!Container.PakFile.Path.IsEmpty())
+		{
+			const FString PakFilePath = ContainerPakDir / Container.PakFile.Path;
+			if (MountPak(PakFilePath, PakOrder))
+			{
+				MountedCount++;
+				UE_LOG(LogHotUpdate, Log, TEXT("Mounted pak: %s"), *PakFilePath);
+			}
+			else
+			{
+				UE_LOG(LogHotUpdate, Warning, TEXT("Failed to mount pak: %s"), *PakFilePath);
+			}
+		}
+
+		if (!Container.UtocFile.Path.IsEmpty())
+		{
+			const FString UtocFilePath = ContainerPakDir / Container.UtocFile.Path;
+			if (MountPak(UtocFilePath, PakOrder))
+			{
+				MountedCount++;
+				UE_LOG(LogHotUpdate, Log, TEXT("Mounted IoStore: %s"), *UtocFilePath);
+			}
+			else
+			{
+				UE_LOG(LogHotUpdate, Warning, TEXT("Failed to mount IoStore: %s"), *UtocFilePath);
+			}
+		}
+	}
+
+	return MountedCount;
+}
+
 bool FHotUpdatePakManager::UnmountPak(const FString& PakPath)
 {
 	FPakPlatformFile* PakPlatformFile = static_cast<FPakPlatformFile*>(FPlatformFileManager::Get().FindPlatformFile(TEXT("PakFile")));

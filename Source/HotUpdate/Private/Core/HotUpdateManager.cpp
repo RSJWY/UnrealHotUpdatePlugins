@@ -56,6 +56,15 @@ void UHotUpdateManager::Initialize(FSubsystemCollectionBase& Collection)
 	PakManager = MakeUnique<FHotUpdatePakManager>();
 	PakManager->Initialize(Settings->GetLocalPakFullPath());
 
+	// 重启后恢复挂载本地已下载并应用的补丁，版本检查在恢复之后异步进行
+	FHotUpdateManifest LocalManifest;
+	if (VersionStorage->LoadLocalManifest(LocalManifest) && LocalManifest.Containers.Num() > 0)
+	{
+		const int32 MountedCount = PakManager->MountManifestPaks(LocalManifest, CurrentVersion);
+		UE_LOG(LogHotUpdate, Log, TEXT("Restored local paks: %d/%d containers mounted (version %s)"),
+			MountedCount, LocalManifest.Containers.Num(), *LocalManifest.VersionInfo.ToString());
+	}
+
 	// 检查是否自动检查更新
 	if (Settings->bAutoCheckOnStartup)
 	{
@@ -209,50 +218,7 @@ bool UHotUpdateManager::ApplyUpdate()
 		// 按 Manifest 中的容器列表挂载
 		if (PakManager)
 		{
-			const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
-			FString BasePakDir = Settings->GetLocalPakFullPath();
-			const FHotUpdateVersionInfo& VersionForPath = LatestVersion;
-
-			int32 MountedCount = 0;
-
-			for (const FHotUpdateContainerInfo& Container : CachedServerManifest.Containers)
-			{
-				// 各容器从自己版本目录挂载，用自己的版本计算挂载顺序
-				FString ContainerPakDir = Container.Version.IsEmpty() ? BasePakDir / VersionForPath.ToString() : BasePakDir / Container.Version;
-				FHotUpdateVersionInfo ContainerVersion = Container.Version.IsEmpty() ? VersionForPath : FHotUpdateVersionInfo::FromString(Container.Version);
-				int32 PakOrder = PakManager->CalculatePakOrder(ContainerVersion);
-
-				// Pak 容器
-				if (!Container.PakFile.Path.IsEmpty())
-				{
-					FString PakFilePath = ContainerPakDir / Container.PakFile.Path;
-					if (PakManager->MountPak(PakFilePath, PakOrder))
-					{
-						MountedCount++;
-						UE_LOG(LogHotUpdate, Log, TEXT("Mounted pak: %s"), *PakFilePath);
-					}
-					else
-					{
-						UE_LOG(LogHotUpdate, Warning, TEXT("Failed to mount pak: %s"), *PakFilePath);
-					}
-				}
-
-				// IoStore 容器
-				if (!Container.UtocFile.Path.IsEmpty())
-				{
-					FString UtocFilePath = ContainerPakDir / Container.UtocFile.Path;
-					if (PakManager->MountPak(UtocFilePath, PakOrder))
-					{
-						MountedCount++;
-						UE_LOG(LogHotUpdate, Log, TEXT("Mounted IoStore: %s"), *UtocFilePath);
-					}
-					else
-					{
-						UE_LOG(LogHotUpdate, Warning, TEXT("Failed to mount IoStore: %s"), *UtocFilePath);
-					}
-				}
-			}
-
+			const int32 MountedCount = PakManager->MountManifestPaks(CachedServerManifest, LatestVersion);
 			if (MountedCount == 0 && CachedServerManifest.Containers.Num() > 0)
 			{
 				bSuccess = false;
