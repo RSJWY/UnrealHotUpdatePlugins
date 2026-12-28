@@ -46,23 +46,8 @@ namespace
 }
 
 UHotUpdateSettings::UHotUpdateSettings()
-	: ManifestUrl(TEXT(""))
-	, ResourceBaseUrl(TEXT(""))
-	, RequestTimeout(30.0f)
-	, MaxConcurrentDownloads(3)
-	, MaxRetryCount(3)
-	, RetryInterval(2.0f)
-	, bEnableResume(true)
-	, DownloadTimeout(300.0f)
-	, LocalPakDirectory(TEXT("Saved/HotUpdate"))
-	, bAutoCleanupOldVersions(true)
-	, UpdateMode(EHotUpdateMode::Online)
-	, LocalSourceDirectory(TEXT("LocalHotUpdate"))
-	, bAutoCheckOnStartup(true)
-	, bAutoDownload(true)
-	, TargetGameMap(TEXT(""))
-	, bAutoEnterTargetMap(true)
 {
+	ResetToDefaults();
 	LoadOrCreate();
 }
 
@@ -70,6 +55,33 @@ UHotUpdateSettings* UHotUpdateSettings::Get()
 {
 	static UHotUpdateSettings Instance;
 	return &Instance;
+}
+
+void UHotUpdateSettings::Reload()
+{
+	ResetToDefaults();
+	LoadOrCreate();
+}
+
+void UHotUpdateSettings::ResetToDefaults()
+{
+	ManifestUrl = TEXT("");
+	ResourceBaseUrl = TEXT("");
+	RequestTimeout = 30.0f;
+	MaxConcurrentDownloads = 3;
+	MaxRetryCount = 3;
+	RetryInterval = 2.0f;
+	bEnableResume = true;
+	DownloadTimeout = 300.0f;
+	LocalPakDirectory = TEXT("Saved/HotUpdate");
+	bAutoCleanupOldVersions = true;
+	UpdateMode = EHotUpdateMode::Online;
+	LocalSourceDirectory = TEXT("LocalHotUpdate");
+	bAutoCheckOnStartup = true;
+	bAutoDownload = true;
+	TargetGameMap = TEXT("");
+	bAutoEnterTargetMap = true;
+	ConfigFilePath.Empty();
 }
 
 FString UHotUpdateSettings::GetLocalPakFullPath() const

@@ -22,6 +22,9 @@
 
 namespace
 {
+	/// 启动自动检查的延迟秒数（留出首帧地图与 Widget 初始化时间）
+	constexpr float AutoCheckDelaySeconds = 1.0f;
+
 	struct FLocalCopyTask
 	{
 		FString SourcePath;
@@ -62,6 +65,7 @@ namespace
 UHotUpdateManager::UHotUpdateManager()
 	: CurrentState(EHotUpdateState::Idle)
 	, ActiveUpdateMode(EHotUpdateMode::Online)
+	, bInitialized(false)
 {
 }
 
@@ -69,78 +73,157 @@ void UHotUpdateManager::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
 
-	UE_LOG(LogHotUpdate, Log, TEXT("HotUpdateManager initialized"));
-
-	const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
-	if (!Settings)
+	if (bInitialized)
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("HotUpdateManager: UHotUpdateSettings not found, plugin will not function"));
+		UE_LOG(LogHotUpdate, Warning, TEXT("HotUpdateManager::Initialize called more than once, ignoring"));
 		return;
 	}
 
-	ActiveUpdateMode = Settings->UpdateMode;
-	UE_LOG(LogHotUpdate, Log, TEXT("UpdateMode: %s, LocalSourceDirectory: %s"),
+	// 按依赖顺序初始化：配置 -> 存储与 Pak 管理 -> 下载器 -> 恢复历史补丁挂载 -> 调度自动检查
+	if (!InitializeSettings())
+	{
+		return;
+	}
+	const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
+
+	InitializeStorage(*Settings);
+	InitializeDownloader(*Settings);
+	RestoreLocalPackages();
+	ScheduleAutoCheck();
+
+	bInitialized = true;
+	UE_LOG(LogHotUpdate, Log, TEXT("HotUpdateManager initialized (mode=%s, local pak dir=%s)"),
 		ActiveUpdateMode == EHotUpdateMode::Local ? TEXT("Local") : TEXT("Online"),
-		*Settings->GetLocalSourceFullPath());
+		*Settings->GetLocalPakFullPath());
+}
 
-	// 创建版本存储管理器
-	VersionStorage = MakeUnique<FHotUpdateVersionStorage>();
-	VersionStorage->Initialize(Settings->GetLocalPakFullPath());
+void UHotUpdateManager::Deinitialize()
+{
+	UE_LOG(LogHotUpdate, Log, TEXT("HotUpdateManager deinitializing"));
 
-	// 加载本地版本信息
-	VersionStorage->LoadLocalVersion(CurrentVersion);
+	// 先禁止新请求并停止所有后台工作，再按依赖反序释放子对象
+	bInitialized = false;
+	StopActiveWork();
 
-	// 创建下载器（通过工厂选择平台合适的实现）
-	Downloader = UHotUpdateDownloaderBase::CreateDownloader(this);
 	if (Downloader)
 	{
-		Downloader->Initialize(Settings->MaxConcurrentDownloads);
-
-		// 绑定下载进度回调
-		Downloader->OnProgress.AddDynamic(this, &UHotUpdateManager::HandleDownloadProgress);
-		Downloader->OnComplete.AddDynamic(this, &UHotUpdateManager::HandleDownloadComplete);
+		Downloader->OnProgress.RemoveDynamic(this, &UHotUpdateManager::HandleDownloadProgress);
+		Downloader->OnComplete.RemoveDynamic(this, &UHotUpdateManager::HandleDownloadComplete);
+		Downloader->CancelDownload(false);
+		Downloader = nullptr;
 	}
 
-	// 创建 Pak 管理器
-	PakManager = MakeUnique<FHotUpdatePakManager>();
-	PakManager->Initialize(Settings->GetLocalPakFullPath());
+	PakManager.Reset();
+	VersionStorage.Reset();
+	CurrentState = EHotUpdateState::Idle;
 
-	// 重启后恢复挂载本地已下载并应用的补丁，版本检查在恢复之后异步进行
+	Super::Deinitialize();
+	UE_LOG(LogHotUpdate, Log, TEXT("HotUpdateManager deinitialized"));
+}
+
+bool UHotUpdateManager::InitializeSettings()
+{
+	UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
+	if (!Settings)
+	{
+		UE_LOG(LogHotUpdate, Error, TEXT("HotUpdateManager: UHotUpdateSettings not found, plugin will not function"));
+		return false;
+	}
+
+	// 每次 GameInstance 初始化都重读一次 ini，确保编辑器 PIE 重启后修改配置能生效
+	Settings->Reload();
+	ActiveUpdateMode = Settings->UpdateMode;
+	return true;
+}
+
+void UHotUpdateManager::InitializeStorage(const UHotUpdateSettings& Settings)
+{
+	VersionStorage = MakeUnique<FHotUpdateVersionStorage>();
+	VersionStorage->Initialize(Settings.GetLocalPakFullPath());
+
+	CurrentVersion = FHotUpdateVersionInfo();
+	VersionStorage->LoadLocalVersion(CurrentVersion);
+
+	PakManager = MakeUnique<FHotUpdatePakManager>();
+	PakManager->Initialize(Settings.GetLocalPakFullPath());
+}
+
+void UHotUpdateManager::InitializeDownloader(const UHotUpdateSettings& Settings)
+{
+	Downloader = UHotUpdateDownloaderBase::CreateDownloader(this);
+	if (!Downloader)
+	{
+		UE_LOG(LogHotUpdate, Error, TEXT("HotUpdateManager: failed to create downloader"));
+		return;
+	}
+
+	Downloader->Initialize(Settings.MaxConcurrentDownloads);
+	Downloader->OnProgress.AddDynamic(this, &UHotUpdateManager::HandleDownloadProgress);
+	Downloader->OnComplete.AddDynamic(this, &UHotUpdateManager::HandleDownloadComplete);
+}
+
+void UHotUpdateManager::RestoreLocalPackages()
+{
+	// 重启后先恢复挂载上次成功安装的补丁（读取本地缓存 manifest），版本检查在其后异步进行
+	if (!VersionStorage || !PakManager)
+	{
+		return;
+	}
+
 	FHotUpdateManifest LocalManifest;
 	if (VersionStorage->LoadLocalManifest(LocalManifest) && LocalManifest.Containers.Num() > 0)
 	{
 		const int32 MountedCount = PakManager->MountManifestPaks(LocalManifest, CurrentVersion);
 		UE_LOG(LogHotUpdate, Log, TEXT("Restored local paks: %d/%d containers mounted (version %s)"),
 			MountedCount, LocalManifest.Containers.Num(), *LocalManifest.VersionInfo.ToString());
-	}
-
-	// 检查是否自动检查更新（使用跨地图 Ticker，避免启动地图加载后初始 Untitled 世界销毁导致定时器丢失）
-	if (Settings->bAutoCheckOnStartup)
-	{
-		TWeakObjectPtr<UHotUpdateManager> WeakThis(this);
-		AutoCheckTickerHandle = FTSTicker::GetCoreTicker().AddTicker(
-			TEXT("HotUpdate.AutoCheck"), 1.0f,
-			[WeakThis](float) -> bool
-			{
-				if (UHotUpdateManager* Self = WeakThis.Get())
-				{
-					Self->CheckForUpdate();
-				}
-				return false;
-			});
+		if (MountedCount < LocalManifest.Containers.Num())
+		{
+			UE_LOG(LogHotUpdate, Warning, TEXT("Local pak restore incomplete (%d/%d); check local storage files or re-run update"),
+				MountedCount, LocalManifest.Containers.Num());
+		}
 	}
 }
 
-void UHotUpdateManager::Deinitialize()
+void UHotUpdateManager::ScheduleAutoCheck()
 {
-	UE_LOG(LogHotUpdate, Log, TEXT("HotUpdateManager deinitialized"));
+	const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
+	if (!Settings || !Settings->bAutoCheckOnStartup)
+	{
+		return;
+	}
 
-	// 取消自动检查定时器
+	CancelAutoCheck();
+
+	// 使用跨地图 Ticker，避免启动地图加载后初始 Untitled 世界销毁导致定时器丢失
+	TWeakObjectPtr<UHotUpdateManager> WeakThis(this);
+	AutoCheckTickerHandle = FTSTicker::GetCoreTicker().AddTicker(
+		TEXT("HotUpdate.AutoCheck"), AutoCheckDelaySeconds,
+		[WeakThis](float) -> bool
+		{
+			if (UHotUpdateManager* Self = WeakThis.Get())
+			{
+				Self->AutoCheckTickerHandle.Reset();
+				if (Self->bInitialized)
+				{
+					Self->CheckForUpdate();
+				}
+			}
+			return false;
+		});
+}
+
+void UHotUpdateManager::CancelAutoCheck()
+{
 	if (AutoCheckTickerHandle.IsValid())
 	{
 		FTSTicker::RemoveTicker(AutoCheckTickerHandle);
 		AutoCheckTickerHandle.Reset();
 	}
+}
+
+void UHotUpdateManager::StopActiveWork()
+{
+	CancelAutoCheck();
 
 	if (LocalCopyCancelFlag.IsValid())
 	{
@@ -148,22 +231,25 @@ void UHotUpdateManager::Deinitialize()
 		LocalCopyCancelFlag.Reset();
 	}
 
-	if (Downloader)
-	{
-		Downloader->CancelDownload(false);
-	}
-
-	// 取消正在运行的 Flow
+	// 先取消 Flow，阻断后续步骤继续触发下载或安装
 	if (FlowContext.Flow.IsValid() && FlowContext.Flow->IsRunning())
 	{
 		FlowContext.Flow->CancelFlow();
 	}
-
-	Super::Deinitialize();
+	FlowContext.Reset();
 }
 
 void UHotUpdateManager::CheckForUpdate()
 {
+	if (!bInitialized)
+	{
+		UE_LOG(LogHotUpdate, Warning, TEXT("CheckForUpdate ignored: HotUpdateManager is not initialized"));
+		return;
+	}
+
+	// 手动触发检查时取消尚未触发的启动自动检查，避免短时间重复发起两次检查
+	CancelAutoCheck();
+
 	const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
 	if (!Settings)
 	{
@@ -1032,12 +1118,21 @@ bool UHotUpdateManager::StartLocalCopy()
 
 void UHotUpdateManager::HandleDownloadProgress(const FHotUpdateProgress& Progress)
 {
+	if (!bInitialized)
+	{
+		return;
+	}
 	DownloadProgress = Progress;
 	OnDownloadProgress.Broadcast(Progress);
 }
 
 void UHotUpdateManager::HandleDownloadComplete(bool bSuccess, const FString& ErrorMessage)
 {
+	if (!bInitialized)
+	{
+		return;
+	}
+
 	if (bSuccess)
 	{
 		UE_LOG(LogHotUpdate, Log, TEXT("Download completed successfully"));

@@ -23,6 +23,10 @@ public:
 	/// 获取全局设置实例（首次调用时同步完成加载或自动创建）
 	static UHotUpdateSettings* Get();
 
+	/// 重新从磁盘加载 ini：先重置为内置默认值再读取，避免配置键被删后残留旧值
+	/// （用于 GameInstance 子系统初始化，保证 PIE 重启后修改 ini 能立即生效）
+	void Reload();
+
 	/// 获取本地 Pak 存储完整路径
 	FString GetLocalPakFullPath() const;
 
@@ -98,6 +102,7 @@ private:
 	UHotUpdateSettings(const UHotUpdateSettings&) = delete;
 	UHotUpdateSettings& operator=(const UHotUpdateSettings&) = delete;
 
+	void ResetToDefaults();
 	void LoadOrCreate();
 	void LoadFromFile(const FString& IniPath);
 	FString BuildDefaultIniContent() const;

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "HotUpdate.h"
 #include <atomic>
 #include "Containers/Ticker.h"
 #include "Subsystems/GameInstanceSubsystem.h"
@@ -13,6 +14,7 @@
 #include "HotUpdateManager.generated.h"
 
 class UHotUpdateDownloaderBase;
+class UHotUpdateSettings;
 
 /**
  * 热更新管理器
@@ -140,6 +142,16 @@ protected:
 	void HandleDownloadComplete(bool bSuccess, const FString& ErrorMessage);
 
 private:
+	// == 初始化与销毁子步骤（Initialize / Deinitialize 按顺序调用） ==
+
+	bool InitializeSettings();
+	void InitializeStorage(const UHotUpdateSettings& Settings);
+	void InitializeDownloader(const UHotUpdateSettings& Settings);
+	void RestoreLocalPackages();
+	void ScheduleAutoCheck();
+	void CancelAutoCheck();
+	void StopActiveWork();
+
 	/// 本地模式：从手动拷贝目录复制差异容器到本地 Pak 存储目录
 	bool StartLocalCopy();
 
@@ -187,6 +199,9 @@ private:
 
 	/// 当前更新模式（来自配置，可被 SetUpdateMode 覆盖）
 	EHotUpdateMode ActiveUpdateMode;
+
+	/// 子系统是否已完成初始化（Deinitialize 后拒绝新的更新请求）
+	bool bInitialized;
 
 	/// 本地后台复制任务的取消标记
 	TSharedPtr<std::atomic<bool>> LocalCopyCancelFlag;
