@@ -53,6 +53,39 @@ namespace
 		return Result;
 	}
 
+	bool AreAdditionalFilesEquivalent(const TArray<FHotUpdateFileInfo>& Left, const TArray<FHotUpdateFileInfo>& Right)
+	{
+		if (Left.Num() != Right.Num())
+		{
+			return false;
+		}
+
+		auto Less = [](const FHotUpdateFileInfo& A, const FHotUpdateFileInfo& B)
+		{
+			if (A.Path != B.Path)
+			{
+				return A.Path < B.Path;
+			}
+			if (A.Size != B.Size)
+			{
+				return A.Size < B.Size;
+			}
+			return A.Hash < B.Hash;
+		};
+		TArray<FHotUpdateFileInfo> SortedLeft = Left;
+		TArray<FHotUpdateFileInfo> SortedRight = Right;
+		SortedLeft.Sort(Less);
+		SortedRight.Sort(Less);
+		for (int32 Index = 0; Index < SortedLeft.Num(); ++Index)
+		{
+			if (!(SortedLeft[Index] == SortedRight[Index]))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
 	bool IsSafeRelativeFilePath(const FString& Path)
 	{
 		if (Path.IsEmpty() || Path.Contains(TEXT(":")) || Path.StartsWith(TEXT("/")) || Path.StartsWith(TEXT("\\")))
@@ -1213,7 +1246,7 @@ void UHotUpdateManager::CalculateIncrementalDownload(
 			{
 				ChangeReasons.Add(TEXT("pak hash changed"));
 			}
-			if (LocalContainer->AdditionalFiles != ServerContainer.AdditionalFiles)
+			if (!AreAdditionalFilesEquivalent(LocalContainer->AdditionalFiles, ServerContainer.AdditionalFiles))
 			{
 				ChangeReasons.Add(TEXT("additional files changed"));
 			}

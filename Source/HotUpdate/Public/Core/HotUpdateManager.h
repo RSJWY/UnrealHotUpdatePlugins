@@ -171,6 +171,8 @@ private:
 		const FHotUpdateManifest& LocalManifest,
 		FHotUpdateVersionCheckResult& OutResult);
 
+	friend class FHotUpdateIncrementalDownloadTest;
+
 	// == Flow 控制 ==
 
 	void StartFlow();
