@@ -52,7 +52,7 @@ FHotUpdateBaseVersionBuilder::FHotUpdateBaseVersionBuilder()
 
 FString FHotUpdateBaseVersionBuilder::GetDefaultOutputDirectory()
 {
-	return FPaths::ProjectSavedDir() / TEXT("BaseVersionBuilds");
+	return HotUpdateUtils::GetBaseBuildRootDir();
 }
 
 
@@ -341,7 +341,7 @@ void FHotUpdateBaseVersionBuilder::ExecuteBuildInternal()
 	Result.bSuccess = true;
 	Result.ResourceHashPath = FPaths::Combine(
 		FHotUpdateVersionManager::GetVersionDir(CurrentConfig.VersionString, CurrentConfig.Platform, CurrentConfig.AndroidTextureFormat),
-		TEXT("manifest.json"));
+		TEXT("filemanifest.json"));
 
 	bIsBuilding = false;
 

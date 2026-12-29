@@ -6,6 +6,7 @@
 #include "HotUpdateNotificationHelper.h"
 #include "HotUpdateCustomPackageBuilder.h"
 #include "HotUpdatePackageHelper.h"
+#include "HotUpdateUtils.h"
 #include "Styling/AppStyle.h"
 #include "Framework/Application/SlateApplication.h"
 #include "DesktopPlatformModule.h"
@@ -42,7 +43,7 @@ void SHotUpdateCustomPackagingPanel::Construct(const FArguments& InArgs)
 	CustomPackageBuilder->OnComplete.AddSP(this, &SHotUpdateCustomPackagingPanel::OnPackagingComplete);
 
 	// 默认输出目录
-	PackageConfig.OutputDirectory.Path = FPaths::ProjectSavedDir() / TEXT("HotUpdateCustomPackages");
+	PackageConfig.OutputDirectory.Path = HotUpdateUtils::GetCustomPackagesRootDir();
 
 	ChildSlot
 	[

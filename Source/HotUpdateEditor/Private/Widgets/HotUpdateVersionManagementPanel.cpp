@@ -3,6 +3,8 @@
 #include "Widgets/HotUpdateVersionManagementPanel.h"
 #include "Widgets/HotUpdateMainWindow.h"
 #include "HotUpdateVersionManager.h"
+#include "HotUpdateUtils.h"
+#include "Misc/Paths.h"
 #include "HotUpdateEditor.h"
 #include "HotUpdateNotificationHelper.h"
 #include "HAL/PlatformFileManager.h"
@@ -368,8 +370,10 @@ void SHotUpdateVersionManagementPanel::DeleteVersion(TSharedPtr<FHotUpdateVersio
 		return;
 	}
 
-	// 获取版本目录路径
-	FString VersionDir = FHotUpdateVersionManager::GetVersionDir(VersionItem->VersionString, *SelectedPlatform);
+	// 获取版本目录路径（同时清理尚未迁移的旧目录）
+	const FString VersionDir = FHotUpdateVersionManager::GetVersionDir(VersionItem->VersionString, *SelectedPlatform);
+	const FString LegacyVersionDir = HotUpdateUtils::GetLegacyVersionRootDir() / VersionItem->VersionString
+		/ HotUpdateUtils::GetPlatformString(*SelectedPlatform);
 
 	// 执行删除注册表条目
 	bool bSuccess = VersionManager.UnregisterVersion(VersionItem->VersionString, *SelectedPlatform);
@@ -378,6 +382,10 @@ void SHotUpdateVersionManagementPanel::DeleteVersion(TSharedPtr<FHotUpdateVersio
 	{
 		// 删除版本文件夹
 		DeleteVersionDirectory(VersionDir, VersionItem->VersionString);
+		if (!LegacyVersionDir.Equals(VersionDir, ESearchCase::IgnoreCase))
+		{
+			DeleteVersionDirectory(LegacyVersionDir, VersionItem->VersionString);
+		}
 
 		// 刷新列表（并同步其他标签的版本下拉框）
 		RefreshVersionList();
@@ -402,7 +410,7 @@ void SHotUpdateVersionManagementPanel::DeleteVersionDirectory(const FString& Pla
 {
 	IPlatformFile& PlatformFile = IPlatformFile::GetPlatformPhysical();
 
-	// 删除平台目录（如 Saved/HotUpdateVersions/1.0.0/Windows/）
+	// 删除平台目录（如 Saved/HotUpdateBuild/Versions/1.0.0/Windows/）
 	if (PlatformFile.DirectoryExists(*PlatformDir))
 	{
 		if (PlatformFile.DeleteDirectoryRecursively(*PlatformDir))
@@ -415,8 +423,8 @@ void SHotUpdateVersionManagementPanel::DeleteVersionDirectory(const FString& Pla
 		}
 	}
 
-	// 检查版本目录是否为空，若为空则一并删除（如 Saved/HotUpdateVersions/1.0.0/）
-	FString VersionRootDir = FHotUpdateVersionManager::GetVersionRootDir() / VersionString;
+	// 检查版本根目录是否为空，若为空则一并删除（如 Saved/HotUpdateBuild/Versions/1.0.0/）
+	FString VersionRootDir = FPaths::GetPath(PlatformDir);
 	if (PlatformFile.DirectoryExists(*VersionRootDir))
 	{
 		bool bIsEmpty = true;

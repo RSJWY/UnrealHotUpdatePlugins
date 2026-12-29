@@ -548,6 +548,18 @@ FHotUpdatePatchPackageResult FHotUpdatePatchPackageBuilder::MakeErrorResult(cons
 
 bool FHotUpdatePatchPackageBuilder::PrepareBuild(FPatchBuildContext& Ctx)
 {
+	// 兼容目录迁移后面板或配置中缓存的旧基线路径
+	if (!CurrentConfig.BaseFileManifestPath.FilePath.IsEmpty()
+		&& !FPaths::FileExists(CurrentConfig.BaseFileManifestPath.FilePath))
+	{
+		const FString RemappedPath = HotUpdateUtils::RemapLegacyBuildPath(CurrentConfig.BaseFileManifestPath.FilePath);
+		if (FPaths::FileExists(RemappedPath))
+		{
+			UE_LOG(LogHotUpdateEditor, Log, TEXT("基础版本清单已迁移到新目录，自动更新路径: %s"), *RemappedPath);
+			CurrentConfig.BaseFileManifestPath.FilePath = RemappedPath;
+		}
+	}
+
 	// 验证配置
 	FString ErrorMessage;
 	if (!ValidateConfig(CurrentConfig, ErrorMessage))
@@ -872,7 +884,7 @@ bool FHotUpdatePatchPackageBuilder::CreatePatchContainer(FPatchBuildContext& Ctx
 	Ctx.OutputDir = CurrentConfig.OutputDirectory.Path;
 	if (Ctx.OutputDir.IsEmpty())
 	{
-		Ctx.OutputDir = FPaths::ProjectSavedDir() / TEXT("HotUpdateVersions");
+		Ctx.OutputDir = HotUpdateUtils::GetVersionsRootDir();
 	}
 
 	FString PlatformStr = HotUpdateUtils::GetPlatformString(CurrentConfig.Platform);

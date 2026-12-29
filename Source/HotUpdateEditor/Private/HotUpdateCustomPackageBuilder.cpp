@@ -196,7 +196,7 @@ FHotUpdateCustomPackageResult FHotUpdateCustomPackageBuilder::ExecuteBuild(const
 	FString OutputDir = Config.OutputDirectory.Path;
 	if (OutputDir.IsEmpty())
 	{
-		OutputDir = FPaths::ProjectSavedDir() / TEXT("HotUpdateCustomPackages");
+		OutputDir = HotUpdateUtils::GetCustomPackagesRootDir();
 	}
 
 	FString PlatformStr = HotUpdateUtils::GetPlatformString(Config.Platform);

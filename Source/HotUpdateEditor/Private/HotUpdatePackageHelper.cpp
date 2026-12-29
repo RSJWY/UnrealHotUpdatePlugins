@@ -80,7 +80,7 @@ bool FHotUpdatePackageHelper::CookAssets(EHotUpdatePlatform Platform)
 FString FHotUpdatePackageHelper::GetPatchCookedPlatformDir(EHotUpdatePlatform Platform, bool bUseIoStore)
 {
 	return bUseIoStore
-		? FPaths::ProjectSavedDir() / TEXT("HotUpdateIoStoreCook") / GetPlatformDirName(Platform, EHotUpdateAndroidTextureFormat::Multi)
+		? HotUpdateUtils::GetIoStoreCookRootDir() / GetPlatformDirName(Platform, EHotUpdateAndroidTextureFormat::Multi)
 		: GetCookedPlatformDir(Platform);
 }
 

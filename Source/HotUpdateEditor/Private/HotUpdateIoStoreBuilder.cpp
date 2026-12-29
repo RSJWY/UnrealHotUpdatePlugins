@@ -3,6 +3,7 @@
 #include "HotUpdateIoStoreBuilder.h"
 #include "HotUpdateEditor.h"
 #include "HotUpdatePackageHelper.h"
+#include "HotUpdateUtils.h"
 #include "Core/HotUpdateFileUtils.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/Base64.h"
@@ -123,8 +124,8 @@ bool FHotUpdateIoStoreBuilder::CreateIoStoreWithUnrealPak(
 		}
 	}
 	const bool bBuildIoStore = !IoStoreAssets.IsEmpty();
-	const FString TempDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectIntermediateDir()
-		/ TEXT("IoStoreTemp") / FGuid::NewGuid().ToString(EGuidFormats::Digits));
+	const FString TempDir = FPaths::ConvertRelativePathToFull(HotUpdateUtils::GetIoStoreTempRootDir()
+		/ FGuid::NewGuid().ToString(EGuidFormats::Digits));
 	if (!PrepareTempDirectory(TempDir, OutResult.ErrorMessage))
 	{
 		return false;

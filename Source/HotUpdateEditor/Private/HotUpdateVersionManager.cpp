@@ -185,7 +185,7 @@ TArray<FHotUpdateVersionSelectItem> FHotUpdateVersionManager::GetSelectableVersi
 
 FString FHotUpdateVersionManager::GetVersionRootDir()
 {
-	return FPaths::ProjectSavedDir() / TEXT("HotUpdateVersions");
+	return HotUpdateUtils::GetVersionsRootDir();
 }
 
 FString FHotUpdateVersionManager::GetVersionDir(const FString& VersionString, EHotUpdatePlatform Platform)
@@ -220,9 +220,25 @@ void FHotUpdateVersionManager::ReloadRegistry()
 
 bool FHotUpdateVersionManager::LoadVersionRegistry()
 {
-	FString RegistryPath = GetVersionRootDir() / TEXT("VersionRegistry.json");
+	const FString NewRegistryPath = HotUpdateUtils::GetBuildRootDir() / TEXT("VersionRegistry.json");
+	const TArray<FString> CandidatePaths =
+	{
+		NewRegistryPath,
+		GetVersionRootDir() / TEXT("VersionRegistry.json"),
+		HotUpdateUtils::GetLegacyVersionRootDir() / TEXT("VersionRegistry.json"),
+	};
 
-	if (!FPaths::FileExists(RegistryPath))
+	FString RegistryPath;
+	for (const FString& Candidate : CandidatePaths)
+	{
+		if (FPaths::FileExists(Candidate))
+		{
+			RegistryPath = Candidate;
+			break;
+		}
+	}
+
+	if (RegistryPath.IsEmpty())
 	{
 		bRegistryLoaded = true;
 		return true;
@@ -245,6 +261,7 @@ bool FHotUpdateVersionManager::LoadVersionRegistry()
 	}
 
 	VersionRegistry.Empty();
+	bool bMigrated = !RegistryPath.Equals(NewRegistryPath, ESearchCase::IgnoreCase);
 
 	const TArray<TSharedPtr<FJsonValue>>* VersionsArray;
 	if (RootObject->TryGetArrayField(TEXT("versions"), VersionsArray))
@@ -280,18 +297,39 @@ bool FHotUpdateVersionManager::LoadVersionRegistry()
 			Info.AssetCount = VersionObj->GetIntegerField(TEXT("assetCount"));
 			Info.PackageSize = VersionObj->GetNumberField(TEXT("packageSize"));
 
+			// 迁移旧目录绝对路径：新位置文件确实存在时才替换，否则保留原路径保证未迁移的旧产物仍可用
+			const FString MigratedManifestPath = HotUpdateUtils::RemapLegacyBuildPath(Info.FileManifestPath);
+			if (!MigratedManifestPath.Equals(Info.FileManifestPath) && FPaths::FileExists(MigratedManifestPath))
+			{
+				Info.FileManifestPath = MigratedManifestPath;
+				bMigrated = true;
+			}
+			const FString MigratedUtocPath = HotUpdateUtils::RemapLegacyBuildPath(Info.UtocPath);
+			if (!MigratedUtocPath.Equals(Info.UtocPath) && FPaths::FileExists(MigratedUtocPath))
+			{
+				Info.UtocPath = MigratedUtocPath;
+				bMigrated = true;
+			}
+
 			TMap<EHotUpdatePlatform, FHotUpdateEditorVersionInfo>& PlatformMap = VersionRegistry.FindOrAdd(Info.VersionString);
 			PlatformMap.Add(Info.Platform, Info);
 		}
 	}
 
 	bRegistryLoaded = true;
+
+	// 有旧路径迁移时写回新位置，并清理旧位置的注册表文件
+	if (bMigrated && SaveVersionRegistry() && !RegistryPath.Equals(NewRegistryPath, ESearchCase::IgnoreCase))
+	{
+		IPlatformFile::GetPlatformPhysical().DeleteFile(*RegistryPath);
+	}
+
 	return true;
 }
 
 bool FHotUpdateVersionManager::SaveVersionRegistry()
 {
-	FString RegistryDir = GetVersionRootDir();
+	FString RegistryDir = HotUpdateUtils::GetBuildRootDir();
 	IPlatformFile::GetPlatformPhysical().CreateDirectoryTree(*RegistryDir);
 
 	TSharedPtr<FJsonObject> RootObject = MakeShareable(new FJsonObject);

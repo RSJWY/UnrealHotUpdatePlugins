@@ -58,7 +58,7 @@ void SHotUpdatePackagingPanel::Construct(const FArguments& InArgs)
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("SHotUpdatePackagingPanel::Construct 完成"));
 
 	// 默认输出目录
-	PackageConfig.OutputDirectory.Path = FPaths::ProjectSavedDir() / TEXT("HotUpdateVersions");
+	PackageConfig.OutputDirectory.Path = HotUpdateUtils::GetVersionsRootDir();
 
 	ChildSlot
 	[

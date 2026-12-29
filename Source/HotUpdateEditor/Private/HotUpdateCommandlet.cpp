@@ -188,15 +188,15 @@ void UHotUpdateCommandlet::ShowHelp()
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT(""));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("使用方式:"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  UnrealEditor-Cmd MyProject -run=HotUpdate -mode=base -version=1.0.0 -platform=Windows -output=D:/Output"));
-	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  UnrealEditor-Cmd MyProject -run=HotUpdate -mode=patch -version=1.0.1 -baseversion=1.0.0 -manifest=D:/Base/manifest.json -platform=Windows -output=D:/Output"));
+	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  UnrealEditor-Cmd MyProject -run=HotUpdate -mode=patch -version=1.0.1 -baseversion=1.0.0 -manifest=D:/Base/filemanifest.json -platform=Windows -output=D:/Output"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT(""));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("参数说明:"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -mode                 打包模式: base(完整exe/apk基础包), patch(热更包)"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -version              版本号 (如 1.0.0)"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -baseversion          基础版本号 (热更包需要)"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -platform             目标平台: Windows, Android, IOS, Linux"));
-	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -output               输出目录路径"));
-	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -manifest             基础版本Manifest文件路径 (热更包需要)"));
+	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -output               输出目录路径 (默认 Saved/HotUpdateBuild/Base 或 Versions)"));
+	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -manifest             基础版本 filemanifest.json 路径 (可选, 默认自动搜索新旧构建目录)"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -shipping             是否为发布版本构建 (base 模式)"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -skipbuild            是否跳过编译步骤 (base/patch 模式均可使用，编辑器进程内运行时需要跳过)"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -minimal              启用最小包模式 (base 模式)"));
@@ -334,23 +334,11 @@ int32 UHotUpdateCommandlet::ExecutePatchPackage()
 		return 1;
 	}
 
-	// 尝试查找基础版本 Manifest（优先从版本管理目录查找）
-	FString PlatformName = HotUpdateUtils::GetPlatformString(ParsePlatform(PlatformStr));
-
 	if (ManifestPath.IsEmpty())
 	{
-		// 优先从 HotUpdateVersions 目录查找 filemanifest.json
-		FString VersionDir = FHotUpdateVersionManager::GetVersionDir(BaseVersion, ParsePlatform(PlatformStr), ParseTextureFormat(TextureFormatStr));
-		ManifestPath = FPaths::Combine(VersionDir, TEXT("filemanifest.json"));
-
-		if (!FPaths::FileExists(*ManifestPath))
-		{
-			// 回退到 BaseVersionBuilds 目录查找
-			FString BaseVersionDir = FPaths::Combine(FHotUpdateBaseVersionBuilder::GetDefaultOutputDirectory(), BaseVersion);
-			ManifestPath = FPaths::Combine(BaseVersionDir, PlatformName, TEXT("filemanifest.json"));
-		}
-
-		if (!FPaths::FileExists(*ManifestPath))
+		// 依次查找统一构建根目录、旧 HotUpdateVersions 和 BaseVersionBuilds 目录下的基线 filemanifest.json
+		ManifestPath = HotUpdateUtils::FindBaseFileManifest(BaseVersion, ParsePlatform(PlatformStr), ParseTextureFormat(TextureFormatStr));
+		if (ManifestPath.IsEmpty())
 		{
 			UE_LOG(LogHotUpdateCommandlet, Error, TEXT("未找到基础版本 filemanifest.json"));
 			UE_LOG(LogHotUpdateCommandlet, Error, TEXT("请使用 -manifest 参数指定 filemanifest.json 路径"));
@@ -379,7 +367,7 @@ int32 UHotUpdateCommandlet::ExecutePatchPackage()
 	}
 	else
 	{
-		Config.OutputDirectory.Path = FPaths::ProjectSavedDir() / TEXT("HotUpdateVersions");
+		Config.OutputDirectory.Path = HotUpdateUtils::GetVersionsRootDir();
 	}
 
 

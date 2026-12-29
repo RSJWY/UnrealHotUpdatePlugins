@@ -289,4 +289,108 @@ FString HotUpdateUtils::FormatFileSize(int64 Size)
 	}
 }
 
+FString HotUpdateUtils::GetBuildRootDir()
+{
+	return FPaths::ProjectSavedDir() / TEXT("HotUpdateBuild");
+}
+
+FString HotUpdateUtils::GetBaseBuildRootDir()
+{
+	return GetBuildRootDir() / TEXT("Base");
+}
+
+FString HotUpdateUtils::GetVersionsRootDir()
+{
+	return GetBuildRootDir() / TEXT("Versions");
+}
+
+FString HotUpdateUtils::GetCustomPackagesRootDir()
+{
+	return GetBuildRootDir() / TEXT("CustomPackages");
+}
+
+FString HotUpdateUtils::GetIoStoreCookRootDir()
+{
+	return GetBuildRootDir() / TEXT("IoStoreCook");
+}
+
+FString HotUpdateUtils::GetIoStoreTempRootDir()
+{
+	return GetBuildRootDir() / TEXT("Temp") / TEXT("IoStore");
+}
+
+FString HotUpdateUtils::GetLegacyVersionRootDir()
+{
+	return FPaths::ProjectSavedDir() / TEXT("HotUpdateVersions");
+}
+
+FString HotUpdateUtils::GetLegacyBaseBuildRootDir()
+{
+	return FPaths::ProjectSavedDir() / TEXT("BaseVersionBuilds");
+}
+
+FString HotUpdateUtils::GetLegacyCustomPackagesRootDir()
+{
+	return FPaths::ProjectSavedDir() / TEXT("HotUpdateCustomPackages");
+}
+
+FString HotUpdateUtils::FindBaseFileManifest(const FString& VersionString, EHotUpdatePlatform Platform,
+	EHotUpdateAndroidTextureFormat AndroidTextureFormat)
+{
+	const FString PlatformDir = GetPlatformDirName(Platform, AndroidTextureFormat);
+	const TArray<FString> CandidateDirs =
+	{
+		GetVersionsRootDir() / VersionString / PlatformDir,
+		GetLegacyVersionRootDir() / VersionString / PlatformDir,
+		GetBaseBuildRootDir() / VersionString / PlatformDir,
+		GetLegacyBaseBuildRootDir() / VersionString / PlatformDir,
+	};
+
+	for (const FString& Dir : CandidateDirs)
+	{
+		const FString Candidate = Dir / TEXT("filemanifest.json");
+		if (FPaths::FileExists(Candidate))
+		{
+			return Candidate;
+		}
+	}
+	return FString();
+}
+
+FString HotUpdateUtils::RemapLegacyBuildPath(const FString& Path)
+{
+	if (Path.IsEmpty())
+	{
+		return Path;
+	}
+
+	FString NormalizedPath = Path;
+	FPaths::NormalizeDirectoryName(NormalizedPath);
+	NormalizedPath.ReplaceCharInline('\\', '/');
+
+	const TPair<FString, FString> RootMappings[] =
+	{
+		{ GetLegacyVersionRootDir(), GetVersionsRootDir() },
+		{ GetLegacyBaseBuildRootDir(), GetBaseBuildRootDir() },
+		{ GetLegacyCustomPackagesRootDir(), GetCustomPackagesRootDir() },
+	};
+
+	for (const TPair<FString, FString>& Mapping : RootMappings)
+	{
+		FString OldPrefix = Mapping.Key;
+		FPaths::NormalizeDirectoryName(OldPrefix);
+		OldPrefix.ReplaceCharInline('\\', '/');
+		OldPrefix.AppendChar('/');
+
+		if (NormalizedPath.StartsWith(OldPrefix, ESearchCase::IgnoreCase))
+		{
+			FString NewPrefix = Mapping.Value;
+			FPaths::NormalizeDirectoryName(NewPrefix);
+			NewPrefix.ReplaceCharInline('\\', '/');
+			return NewPrefix / NormalizedPath.Mid(OldPrefix.Len());
+		}
+	}
+	return Path;
+}
+
 #undef LOCTEXT_NAMESPACE
