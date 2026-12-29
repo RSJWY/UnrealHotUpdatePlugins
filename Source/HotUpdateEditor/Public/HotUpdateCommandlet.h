@@ -87,4 +87,5 @@ private:
 
 	// 是否启用增量 Cook
 	bool bIncrementalCook;
+	bool bUseIoStore = false;
 };

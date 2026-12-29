@@ -128,14 +128,15 @@ private:
 	bool GenerateResponseFile(
 		const TArray<FString>& AssetPaths,
 		const FString& ResponseFilePath,
-		const FString& CompressionFormat,
+		const FHotUpdateIoStoreConfig& Config,
 		const FString& CookedPlatformDir,
+		bool bIoStoreResponse,
 		int32& OutValidFileCount,
 		int64& OutTotalSize,
 		FString& OutErrorMessage);
 
 	/**
-	 * 准备输出目录，删除已存在的输出文件
+	 * 准备输出目录
 	 */
 	static bool PrepareOutputDirectory(
 		const FString& OutputPath,
@@ -151,13 +152,12 @@ private:
 		const FHotUpdateIoStoreConfig& Config);
 
 	/**
-	 * 执行 UnrealPak 并验证结果
+	 * 执行 UnrealPak
 	 */
 	static bool ExecuteUnrealPak(
 		const FString& UnrealPakPath,
 		const FString& CmdLine,
-		const FString& OutputPath,
-		FHotUpdateIoStoreResult& OutResult);
+		FString& OutErrorMessage);
 
 	/**
 	 * 清理临时目录

@@ -254,6 +254,11 @@ struct HOTUPDATE_API FHotUpdateFileInfo
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "File")
 	FString Hash;
+
+	bool operator==(const FHotUpdateFileInfo& Other) const
+	{
+		return Path == Other.Path && Size == Other.Size && Hash == Other.Hash;
+	}
 };
 
 /**
@@ -280,6 +285,10 @@ struct HOTUPDATE_API FHotUpdateContainerInfo
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Container")
 	FHotUpdateFileInfo PakFile;
 
+	/// UE 读取的附属文件，例如 .sig 和额外的 .ucas 分区。
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Container")
+	TArray<FHotUpdateFileInfo> AdditionalFiles;
+
 	/// 容器类型（基础包/更新包）
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Container")
 	EHotUpdateContainerType ContainerType;
@@ -298,10 +307,15 @@ struct HOTUPDATE_API FHotUpdateContainerInfo
 	{
 	}
 
-	/// 获取容器总大小（utoc + ucas + pak）
+	/// 获取容器及附属文件的总大小
 	int64 GetTotalSize() const
 	{
-		return UtocFile.Size + UcasFile.Size + PakFile.Size;
+		int64 TotalSize = UtocFile.Size + UcasFile.Size + PakFile.Size;
+		for (const FHotUpdateFileInfo& File : AdditionalFiles)
+		{
+			TotalSize += File.Size;
+		}
+		return TotalSize;
 	}
 
 	/// 比较运算符（基于 ContainerName）

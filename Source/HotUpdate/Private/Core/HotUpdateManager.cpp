@@ -417,11 +417,11 @@ bool UHotUpdateManager::ApplyUpdate()
 	if (bSuccess && PakManager)
 	{
 		const int32 MountedCount = PakManager->MountManifestPaks(CachedServerManifest, LatestVersion);
-		if (MountedCount == 0 && CachedServerManifest.Containers.Num() > 0)
+		if (MountedCount != CachedServerManifest.Containers.Num())
 		{
 			bSuccess = false;
 			FailureReason = TEXT("挂载热更 Pak/IoStore 失败");
-			UE_LOG(LogHotUpdate, Error, TEXT("Failed to mount any pak/IoStore files"));
+			UE_LOG(LogHotUpdate, Error, TEXT("Failed to mount all manifest containers"));
 		}
 	}
 
@@ -595,46 +595,26 @@ bool UHotUpdateManager::VerifyDownloadedFiles()
 	{
 		FString ContainerSaveDir = Container.Version.IsEmpty() ? BaseSaveDir / LatestVersion.ToString() : BaseSaveDir / Container.Version;
 
-		if (!Container.UtocFile.Path.IsEmpty())
+		auto VerifyContainerFile = [&](const FHotUpdateFileInfo& File)
 		{
-			FString UtocFilePath = ContainerSaveDir / Container.UtocFile.Path;
-			if (VerifyFile(UtocFilePath, Container.UtocFile.Size, Container.UtocFile.Hash))
+			if (!File.Path.IsEmpty())
 			{
-				VerifiedCount++;
-				UE_LOG(LogHotUpdate, Verbose, TEXT("Verified container utoc: %s"), *UtocFilePath);
+				if (VerifyFile(ContainerSaveDir / File.Path, File.Size, File.Hash))
+				{
+					++VerifiedCount;
+				}
+				else
+				{
+					++FailedCount;
+				}
 			}
-			else
-			{
-				FailedCount++;
-			}
-		}
-
-		if (!Container.UcasFile.Path.IsEmpty())
+		};
+		VerifyContainerFile(Container.UtocFile);
+		VerifyContainerFile(Container.UcasFile);
+		VerifyContainerFile(Container.PakFile);
+		for (const FHotUpdateFileInfo& File : Container.AdditionalFiles)
 		{
-			FString UcasFilePath = ContainerSaveDir / Container.UcasFile.Path;
-			if (VerifyFile(UcasFilePath, Container.UcasFile.Size, Container.UcasFile.Hash))
-			{
-				VerifiedCount++;
-				UE_LOG(LogHotUpdate, Verbose, TEXT("Verified container ucas: %s"), *UcasFilePath);
-			}
-			else
-			{
-				FailedCount++;
-			}
-		}
-
-		if (!Container.PakFile.Path.IsEmpty())
-		{
-			FString PakFilePath = ContainerSaveDir / Container.PakFile.Path;
-			if (VerifyFile(PakFilePath, Container.PakFile.Size, Container.PakFile.Hash))
-			{
-				VerifiedCount++;
-				UE_LOG(LogHotUpdate, Verbose, TEXT("Verified container pak: %s"), *PakFilePath);
-			}
-			else
-			{
-				FailedCount++;
-			}
+			VerifyContainerFile(File);
 		}
 	}
 
@@ -984,6 +964,13 @@ bool UHotUpdateManager::StartLocalCopy()
 		{
 			return false;
 		}
+		for (const FHotUpdateFileInfo& File : Container.AdditionalFiles)
+		{
+			if (!AddFileTask(Container, File))
+			{
+				return false;
+			}
+		}
 	}
 
 	if (Tasks.Num() == 0)
@@ -1225,6 +1212,10 @@ void UHotUpdateManager::CalculateIncrementalDownload(
 				LocalContainer->PakFile.Hash != ServerContainer.PakFile.Hash)
 			{
 				ChangeReasons.Add(TEXT("pak hash changed"));
+			}
+			if (LocalContainer->AdditionalFiles != ServerContainer.AdditionalFiles)
+			{
+				ChangeReasons.Add(TEXT("additional files changed"));
 			}
 
 			if (ChangeReasons.Num() > 0)

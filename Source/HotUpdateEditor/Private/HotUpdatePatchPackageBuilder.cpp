@@ -211,6 +211,12 @@ bool FHotUpdatePatchPackageBuilder::LoadBaseFileManifest(
 		return false;
 	}
 
+	const TSharedPtr<FJsonObject>* VersionObject = nullptr;
+	if (JsonObject->TryGetObjectField(TEXT("version"), VersionObject) && VersionObject->IsValid())
+	{
+		(*VersionObject)->TryGetStringField(TEXT("assetFormat"), OutData.AssetFormat);
+	}
+
 	// 临时存储所有文件
 	TMap<FString, FString> AllHashes;
 	TMap<FString, int64> AllSizes;
@@ -269,6 +275,7 @@ bool FHotUpdatePatchPackageBuilder::GenerateManifest(
 	const FString& PatchUtocPath,
 	const FString& PatchUcasPath,
 	const FHotUpdateDiffReport& DiffReport,
+	const FString& AssetFormat,
 	const TArray<FHotUpdateContainerInfo>& BaseContainers) const
 {
 	TSharedPtr<FJsonObject> RootObject = MakeShareable(new FJsonObject);
@@ -285,6 +292,10 @@ bool FHotUpdatePatchPackageBuilder::GenerateManifest(
 	VersionInfo->SetStringField(TEXT("version"), CurrentConfig.PatchVersion);
 	VersionInfo->SetStringField(TEXT("platform"), HotUpdateUtils::GetPlatformString(CurrentConfig.Platform));
 	VersionInfo->SetNumberField(TEXT("timestamp"), FDateTime::Now().ToUnixTimestamp());
+	if (!AssetFormat.IsEmpty())
+	{
+		VersionInfo->SetStringField(TEXT("assetFormat"), AssetFormat);
+	}
 
 	RootObject->SetObjectField(TEXT("version"), VersionInfo);
 
@@ -308,34 +319,8 @@ bool FHotUpdatePatchPackageBuilder::GenerateManifest(
 		TSharedPtr<FJsonObject> BaseContainerObj = MakeShareable(new FJsonObject);
 		BaseContainerObj->SetStringField(TEXT("containerName"), BaseContainer.ContainerName);
 
-		if (!BaseContainer.UtocFile.Path.IsEmpty())
-		{
-			// IoStore 格式
-			BaseContainerObj->SetStringField(TEXT("utocPath"), BaseContainer.UtocFile.Path);
-			BaseContainerObj->SetNumberField(TEXT("utocSize"), BaseContainer.UtocFile.Size);
-			BaseContainerObj->SetStringField(TEXT("utocHash"), BaseContainer.UtocFile.Hash);
-
-			if (!BaseContainer.UcasFile.Path.IsEmpty())
-			{
-				BaseContainerObj->SetStringField(TEXT("ucasPath"), BaseContainer.UcasFile.Path);
-				BaseContainerObj->SetNumberField(TEXT("ucasSize"), BaseContainer.UcasFile.Size);
-				BaseContainerObj->SetStringField(TEXT("ucasHash"), BaseContainer.UcasFile.Hash);
-				BaseContainerObj->SetStringField(TEXT("containerType"), TEXT("patch"));
-			}
-			else
-			{
-				BaseContainerObj->SetStringField(TEXT("containerType"), TEXT("patch_embedded"));
-			}
-		}
-		else if (!BaseContainer.PakFile.Path.IsEmpty())
-		{
-			// 传统 Pak 格式
-			BaseContainerObj->SetStringField(TEXT("pakPath"), BaseContainer.PakFile.Path);
-			BaseContainerObj->SetNumberField(TEXT("pakSize"), BaseContainer.PakFile.Size);
-			BaseContainerObj->SetStringField(TEXT("pakHash"), BaseContainer.PakFile.Hash);
-			BaseContainerObj->SetStringField(TEXT("containerType"), TEXT("patch_pak"));
-		}
-
+		UHotUpdateFileUtils::WriteContainerFilesToJson(*BaseContainerObj, BaseContainer);
+		BaseContainerObj->SetStringField(TEXT("containerType"), BaseContainer.UtocFile.Path.IsEmpty() ? TEXT("patch_pak") : TEXT("patch"));
 		BaseContainerObj->SetStringField(TEXT("version"), BaseContainer.Version);
 		ContainersArray.Add(MakeShareable(new FJsonValueObject(BaseContainerObj)));
 	}
@@ -361,23 +346,24 @@ bool FHotUpdatePatchPackageBuilder::GenerateManifest(
 		else
 		{
 			// IoStore 格式
+			const FString PakPath = FPaths::ChangeExtension(PatchUtocPath, TEXT("pak"));
+			if (!FPaths::FileExists(PakPath) || !FPaths::FileExists(PatchUcasPath))
+			{
+				UE_LOG(LogHotUpdateEditor, Error, TEXT("IoStore 容器缺少同名 .pak 或 .ucas: %s"), *PatchUtocPath);
+				return false;
+			}
+			PatchContainerObj->SetStringField(TEXT("pakPath"), TEXT("Paks/") + FPaths::GetCleanFilename(PakPath));
+			PatchContainerObj->SetNumberField(TEXT("pakSize"), IFileManager::Get().FileSize(*PakPath));
+			PatchContainerObj->SetStringField(TEXT("pakHash"), UHotUpdateFileUtils::CalculateFileHash(PakPath));
 			FString UtocFileName = FPaths::GetCleanFilename(PatchUtocPath);
 			PatchContainerObj->SetStringField(TEXT("utocPath"), TEXT("Paks/") + UtocFileName);
 			PatchContainerObj->SetNumberField(TEXT("utocSize"), IFileManager::Get().FileSize(*PatchUtocPath));
 			PatchContainerObj->SetStringField(TEXT("utocHash"), UHotUpdateFileUtils::CalculateFileHash(PatchUtocPath));
 
-			if (!PatchUcasPath.IsEmpty() && FPaths::FileExists(*PatchUcasPath))
-			{
-				FString UcasFileName = FPaths::GetCleanFilename(PatchUcasPath);
-				PatchContainerObj->SetStringField(TEXT("ucasPath"), TEXT("Paks/") + UcasFileName);
-				PatchContainerObj->SetNumberField(TEXT("ucasSize"), IFileManager::Get().FileSize(*PatchUcasPath));
-				PatchContainerObj->SetStringField(TEXT("ucasHash"), UHotUpdateFileUtils::CalculateFileHash(PatchUcasPath));
-				PatchContainerObj->SetStringField(TEXT("containerType"), TEXT("patch"));
-			}
-			else
-			{
-				PatchContainerObj->SetStringField(TEXT("containerType"), TEXT("patch_embedded"));
-			}
+			PatchContainerObj->SetStringField(TEXT("ucasPath"), TEXT("Paks/") + FPaths::GetCleanFilename(PatchUcasPath));
+			PatchContainerObj->SetNumberField(TEXT("ucasSize"), IFileManager::Get().FileSize(*PatchUcasPath));
+			PatchContainerObj->SetStringField(TEXT("ucasHash"), UHotUpdateFileUtils::CalculateFileHash(PatchUcasPath));
+			PatchContainerObj->SetStringField(TEXT("containerType"), TEXT("patch"));
 		}
 
 		PatchContainerObj->SetStringField(TEXT("version"), CurrentConfig.PatchVersion);
@@ -596,7 +582,7 @@ bool FHotUpdatePatchPackageBuilder::PrepareBuild(FPatchBuildContext& Ctx)
 		else
 		{
 			UpdateProgress(TEXT("Cook 资源"), TEXT(""), 0, 0);
-			if (!FHotUpdatePackageHelper::CookAssets(CurrentConfig.Platform))
+			if (!FHotUpdatePackageHelper::CookAssets(CurrentConfig.Platform, {}, CurrentConfig.IoStoreConfig.bUseIoStore))
 			{
 				CurrentResult = MakeErrorResult(TEXT("Cook 资源失败"));
 				return false;
@@ -742,6 +728,18 @@ bool FHotUpdatePatchPackageBuilder::ComputeChanges(FPatchBuildContext& Ctx)
 		return false;
 	}
 
+	if (!ChangedAssetPaths.IsEmpty())
+	{
+		const FString PatchFormat = CurrentConfig.IoStoreConfig.bUseIoStore ? TEXT("iostore") : TEXT("pak");
+		if (!Ctx.BaseManifestData.AssetFormat.IsEmpty() && Ctx.BaseManifestData.AssetFormat != PatchFormat)
+		{
+			CurrentResult = MakeErrorResult(FString::Printf(TEXT("补丁 UE 资产格式 (%s) 必须与基础版本 (%s) 一致"),
+				*PatchFormat, *Ctx.BaseManifestData.AssetFormat));
+			return false;
+		}
+		Ctx.BaseManifestData.AssetFormat = PatchFormat;
+	}
+
 	// 合并 DiffReport
 	Ctx.DiffReport.BaseVersion = CurrentConfig.BaseVersion;
 	Ctx.DiffReport.TargetVersion = CurrentConfig.PatchVersion;
@@ -836,7 +834,7 @@ bool FHotUpdatePatchPackageBuilder::ComputeChanges(FPatchBuildContext& Ctx)
 			TArray<FString> AssetsWithDeps = FHotUpdatePackageHelper::CollectDependenciesAndFilterEngine(AssetsToCook);
 
 			UpdateProgress(TEXT("增量 Cook 资源"), TEXT(""), 0, AssetsWithDeps.Num());
-			if (!FHotUpdatePackageHelper::CookAssets(CurrentConfig.Platform, AssetsWithDeps))
+			if (!FHotUpdatePackageHelper::CookAssets(CurrentConfig.Platform, AssetsWithDeps, CurrentConfig.IoStoreConfig.bUseIoStore))
 			{
 				UE_LOG(LogHotUpdateEditor, Warning, TEXT("增量 Cook 失败"));
 				CurrentResult = MakeErrorResult(TEXT("Cook 资源失败"));
@@ -891,7 +889,6 @@ bool FHotUpdatePatchPackageBuilder::CreatePatchContainer(FPatchBuildContext& Ctx
 		FHotUpdateIoStoreBuilder IoStoreBuilder;
 
 		FHotUpdateIoStoreConfig IoStoreConfig = CurrentConfig.IoStoreConfig;
-		IoStoreConfig.bUseIoStore = false;
 		IoStoreConfig.ContainerName = FString::Printf(TEXT("Patch_%s_P"), *CurrentConfig.PatchVersion);
 
 		FString PaksDir = FPaths::Combine(Ctx.OutputDir, TEXT("Paks"));
@@ -906,7 +903,7 @@ bool FHotUpdatePatchPackageBuilder::CreatePatchContainer(FPatchBuildContext& Ctx
 		VirtualPackagePaths.Append(Ctx.ChangedAssetPaths);
 		VirtualPackagePaths.Append(Ctx.ChangedNonAssetPaths);
 
-		FString CookedPlatformDir = HotUpdateUtils::GetCookedPlatformDir(CurrentConfig.Platform);
+		FString CookedPlatformDir = FHotUpdatePackageHelper::GetPatchCookedPlatformDir(CurrentConfig.Platform, IoStoreConfig.bUseIoStore);
 		FHotUpdateIoStoreResult IoStoreResult = IoStoreBuilder.BuildIoStoreContainer(VirtualPackagePaths, PatchOutputPath, IoStoreConfig, CookedPlatformDir);
 
 		if (!IoStoreResult.bSuccess)
@@ -927,65 +924,31 @@ bool FHotUpdatePatchPackageBuilder::CreatePatchContainer(FPatchBuildContext& Ctx
 
 bool FHotUpdatePatchPackageBuilder::BuildAndRegisterManifest(FPatchBuildContext& Ctx, FHotUpdatePatchPackageResult& Result)
 {
-	// 从基础版本 Manifest 解析容器信息
+	// 链式补丁继续引用基准版本记录的容器及其全部文件。
 	FString BaseManifestJson;
-	if (FFileHelper::LoadFileToString(BaseManifestJson, *CurrentConfig.BaseFileManifestPath.FilePath))
+	FHotUpdateManifest BaseManifest;
+	if (!FFileHelper::LoadFileToString(BaseManifestJson, *CurrentConfig.BaseFileManifestPath.FilePath)
+		|| !UHotUpdateFileUtils::ParseManifestFromJson(BaseManifestJson, BaseManifest))
 	{
-		TSharedPtr<FJsonObject> BaseManifestObj;
-		TSharedRef<TJsonReader<>> BaseReader = TJsonReaderFactory<>::Create(BaseManifestJson);
-		if (FJsonSerializer::Deserialize(BaseReader, BaseManifestObj) && BaseManifestObj.IsValid())
+		CurrentResult = MakeErrorResult(TEXT("无法读取基准版本的容器清单"));
+		return false;
+	}
+	for (FHotUpdateContainerInfo& Container : BaseManifest.Containers)
+	{
+		if (Container.ContainerType != EHotUpdateContainerType::Patch)
 		{
-			const TArray<TSharedPtr<FJsonValue>>* ContainersArray = nullptr;
-			bool bFound = BaseManifestObj->TryGetArrayField(TEXT("containers"), ContainersArray);
-
-			if (bFound && ContainersArray)
-			{
-				for (const TSharedPtr<FJsonValue>& ContainerValue : *ContainersArray)
-				{
-					TSharedPtr<FJsonObject> ContainerObj = ContainerValue->AsObject();
-					if (!ContainerObj.IsValid()) continue;
-
-					FString ContainerType;
-					if (ContainerObj->TryGetStringField(TEXT("containerType"), ContainerType) && !ContainerType.StartsWith(TEXT("patch")))
-					{
-						continue;
-					}
-
-					FHotUpdateContainerInfo Info;
-					ContainerObj->TryGetStringField(TEXT("containerName"), Info.ContainerName);
-
-					ContainerObj->TryGetStringField(TEXT("utocPath"), Info.UtocFile.Path);
-					ContainerObj->TryGetNumberField(TEXT("utocSize"), Info.UtocFile.Size);
-					ContainerObj->TryGetStringField(TEXT("utocHash"), Info.UtocFile.Hash);
-
-					ContainerObj->TryGetStringField(TEXT("pakPath"), Info.PakFile.Path);
-					ContainerObj->TryGetNumberField(TEXT("pakSize"), Info.PakFile.Size);
-					ContainerObj->TryGetStringField(TEXT("pakHash"), Info.PakFile.Hash);
-
-					FString UcasPath;
-					if (ContainerObj->TryGetStringField(TEXT("ucasPath"), UcasPath) && !UcasPath.IsEmpty())
-					{
-						Info.UcasFile.Path = UcasPath;
-						Info.UcasFile.Size = (int64)ContainerObj->GetNumberField(TEXT("ucasSize"));
-						Info.UcasFile.Hash = ContainerObj->GetStringField(TEXT("ucasHash"));
-					}
-
-					Info.ContainerType = EHotUpdateContainerType::Patch;
-					if (ContainerObj->HasField(TEXT("version")))
-					{
-						Info.Version = ContainerObj->GetStringField(TEXT("version"));
-					}
-					else
-					{
-						Info.Version = Ctx.ActualBaseVersion;
-					}
-
-					Ctx.BaseContainers.Add(Info);
-				}
-
-				UE_LOG(LogHotUpdateEditor, Log, TEXT("从 Manifest 加载了 %d 个 patch 容器引用"), Ctx.BaseContainers.Num());
-			}
+			continue;
 		}
+		if (Container.PakFile.Path.IsEmpty() || (!Container.UtocFile.Path.IsEmpty() && Container.UcasFile.Path.IsEmpty()))
+		{
+			CurrentResult = MakeErrorResult(FString::Printf(TEXT("基准版本的容器清单不完整，请重新构建该版本: %s"), *Container.ContainerName));
+			return false;
+		}
+		if (Container.Version.IsEmpty())
+		{
+			Container.Version = Ctx.ActualBaseVersion;
+		}
+		Ctx.BaseContainers.Add(MoveTemp(Container));
 	}
 
 	// 生成 Manifest
@@ -995,7 +958,8 @@ bool FHotUpdatePatchPackageBuilder::BuildAndRegisterManifest(FPatchBuildContext&
 
 	FString ManifestPath = FPaths::Combine(Ctx.OutputDir, TEXT("manifest.json"));
 
-	if (!GenerateManifest(ManifestPath, Ctx.PatchUtocPath, Ctx.PatchUcasPath, Ctx.DiffReport, Ctx.BaseContainers))
+	if (!GenerateManifest(ManifestPath, Ctx.PatchUtocPath, Ctx.PatchUcasPath, Ctx.DiffReport,
+		Ctx.BaseManifestData.AssetFormat, Ctx.BaseContainers))
 	{
 		CurrentResult = MakeErrorResult(TEXT("生成 Manifest 失败"));
 		return false;

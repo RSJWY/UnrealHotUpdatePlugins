@@ -77,7 +77,14 @@ bool FHotUpdatePackageHelper::CookAssets(EHotUpdatePlatform Platform)
 	return CookAssets(Platform, TArray<FString>());
 }
 
-bool FHotUpdatePackageHelper::CookAssets(EHotUpdatePlatform Platform, const TArray<FString>& AssetsToCook)
+FString FHotUpdatePackageHelper::GetPatchCookedPlatformDir(EHotUpdatePlatform Platform, bool bUseIoStore)
+{
+	return bUseIoStore
+		? FPaths::ProjectSavedDir() / TEXT("HotUpdateIoStoreCook") / GetPlatformDirName(Platform, EHotUpdateAndroidTextureFormat::Multi)
+		: GetCookedPlatformDir(Platform);
+}
+
+bool FHotUpdatePackageHelper::CookAssets(EHotUpdatePlatform Platform, const TArray<FString>& AssetsToCook, bool bUseIoStore)
 {
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("开始 Cook 资源..."));
 
@@ -122,6 +129,15 @@ bool FHotUpdatePackageHelper::CookAssets(EHotUpdatePlatform Platform, const TArr
 		UE_LOG(LogHotUpdateEditor, Display, TEXT("全量 Cook"));
 	}
 
+	if (bUseIoStore)
+	{
+		const FString OutputDir = FPaths::ConvertRelativePathToFull(GetPatchCookedPlatformDir(Platform, true));
+		// 变更的材质随资源携带着色器，运行时可以沿用首包的共享 Shader Library。
+		Params += FString::Printf(TEXT(" -OutputDir=\"%s\""
+			" -ini:Game:[/Script/UnrealEd.ProjectPackagingSettings]:bUseIoStore=True"
+			" -ini:Game:[/Script/UnrealEd.ProjectPackagingSettings]:bUseZenStore=False"
+			" -ini:Game:[/Script/UnrealEd.ProjectPackagingSettings]:bShareMaterialShaderCode=False"), *OutputDir);
+	}
 	UE_LOG(LogHotUpdateEditor, Display, TEXT("执行 Cook 命令: %s %s"), *ExePath, *Params);
 
 	FMonitoredProcess Process(ExePath, Params, true);
@@ -147,7 +163,7 @@ bool FHotUpdatePackageHelper::CookAssets(EHotUpdatePlatform Platform, const TArr
 	if (ReturnCode != 0)
 	{
 		bool bIsIncremental = AssetsToCook.Num() > 0;
-		if (bIsIncremental && ReturnCode == 1)
+		if (bIsIncremental && !bUseIoStore && ReturnCode == 1)
 		{
 			UE_LOG(LogHotUpdateEditor, Warning, TEXT("增量 Cook 返回警告码 1，检查 Cook 输出..."));
 			FString CookedPlatformDir = HotUpdateUtils::GetCookedPlatformDir(Platform);

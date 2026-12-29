@@ -6,6 +6,8 @@
 #include "Core/HotUpdateTypes.h"
 #include "HotUpdateFileUtils.generated.h"
 
+class FJsonObject;
+
 /**
  * 热更新文件工具类
  * 提供文件操作的公共静态方法
@@ -83,4 +85,6 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "HotUpdate|Manifest")
 	static FString ManifestToJsonString(const FHotUpdateManifest& Manifest);
+
+	static void WriteContainerFilesToJson(FJsonObject& Object, const FHotUpdateContainerInfo& Container);
 };

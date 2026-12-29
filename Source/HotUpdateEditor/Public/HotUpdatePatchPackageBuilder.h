@@ -89,6 +89,7 @@ private:
 		const FString& PatchUtocPath,
 		const FString& PatchUcasPath,
 		const FHotUpdateDiffReport& DiffReport,
+		const FString& AssetFormat,
 		const TArray<FHotUpdateContainerInfo>& BaseContainers = TArray<FHotUpdateContainerInfo>()) const;
 
 	/** 更新进度 */

@@ -18,6 +18,7 @@
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Misc/PackageName.h"
+#include "Settings/ProjectPackagingSettings.h"
 
 /**
  * 资源解析结果
@@ -416,6 +417,7 @@ FString FHotUpdateBaseVersionBuilder::GenerateUATCommand()
 	Params += TEXT(" -stage");
 	Params += TEXT(" -archive");
 	Params += TEXT(" -pak");
+	Params += GetDefault<UProjectPackagingSettings>()->bUseIoStore ? TEXT(" -iostore") : TEXT(" -skipiostore");
 
 	// 最小包模式：启用 Chunk 分离，由 StripExtraPakChunks.Automation.cs 后处理
 	if (CurrentConfig.MinimalPackageConfig.bEnableMinimalPackage &&
@@ -898,7 +900,10 @@ bool FHotUpdateBaseVersionBuilder::SaveResourceHashesInGameThread()
 
 	TArray<FHotUpdateContainerInfo> ContainerInfos;
 	FString HotUpdatePaksDir = FPaths::Combine(VersionDir, TEXT("Paks"));
-	CollectContainerFiles(HotUpdatePaksDir, VersionDir, EHotUpdateContainerType::Patch, ContainerInfos);
+	if (!CollectContainerFiles(HotUpdatePaksDir, VersionDir, EHotUpdateContainerType::Patch, ContainerInfos))
+	{
+		return false;
+	}
 
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("收集了 %d 个容器"), ContainerInfos.Num());
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("版本目录: %s"), *VersionDir);
@@ -1046,7 +1051,7 @@ FString FHotUpdateBaseVersionBuilder::ResolvePlatformOutputDir() const
 	return PlatformDir;
 }
 
-void FHotUpdateBaseVersionBuilder::CollectContainerFiles(
+bool FHotUpdateBaseVersionBuilder::CollectContainerFiles(
 	const FString& SearchDir,
 	const FString& BaseDir,
 	EHotUpdateContainerType ContainerType,
@@ -1056,8 +1061,19 @@ void FHotUpdateBaseVersionBuilder::CollectContainerFiles(
 
 	if (!PlatformFile.DirectoryExists(*SearchDir))
 	{
-		return;
+		return true;
 	}
+
+	auto AddAdditionalFile = [&BaseDir, &PlatformFile](FHotUpdateContainerInfo& Container, const FString& Path)
+	{
+		if (PlatformFile.FileExists(*Path))
+		{
+			FHotUpdateFileInfo& File = Container.AdditionalFiles.AddDefaulted_GetRef();
+			File.Path = Path.RightChop(BaseDir.Len() + 1);
+			File.Size = IFileManager::Get().FileSize(*Path);
+			File.Hash = UHotUpdateFileUtils::CalculateFileHash(Path);
+		}
+	};
 
 	TArray<FString> UtocFiles;
 	PlatformFile.FindFilesRecursively(UtocFiles, *SearchDir, TEXT("utoc"));
@@ -1070,14 +1086,31 @@ void FHotUpdateBaseVersionBuilder::CollectContainerFiles(
 		ContainerInfo.UtocFile.Hash = UHotUpdateFileUtils::CalculateFileHash(UtocFile);
 		ContainerInfo.ContainerType = ContainerType;
 
-		FString UcasFile = UtocFile.Replace(TEXT(".utoc"), TEXT(".ucas"));
-		if (PlatformFile.FileExists(*UcasFile))
+		const FString UcasFile = FPaths::ChangeExtension(UtocFile, TEXT("ucas"));
+		const FString PakFile = FPaths::ChangeExtension(UtocFile, TEXT("pak"));
+		if (!PlatformFile.FileExists(*UcasFile) || !PlatformFile.FileExists(*PakFile))
 		{
-			ContainerInfo.UcasFile.Path = UcasFile.RightChop(BaseDir.Len() + 1);
-			ContainerInfo.UcasFile.Size = IFileManager::Get().FileSize(*UcasFile);
-			ContainerInfo.UcasFile.Hash = UHotUpdateFileUtils::CalculateFileHash(UcasFile);
+			UE_LOG(LogHotUpdateEditor, Error, TEXT("IoStore 容器缺少同名 .pak 或 .ucas: %s"), *UtocFile);
+			return false;
 		}
 
+		ContainerInfo.UcasFile.Path = UcasFile.RightChop(BaseDir.Len() + 1);
+		ContainerInfo.UcasFile.Size = IFileManager::Get().FileSize(*UcasFile);
+		ContainerInfo.UcasFile.Hash = UHotUpdateFileUtils::CalculateFileHash(UcasFile);
+		ContainerInfo.PakFile.Path = PakFile.RightChop(BaseDir.Len() + 1);
+		ContainerInfo.PakFile.Size = IFileManager::Get().FileSize(*PakFile);
+		ContainerInfo.PakFile.Hash = UHotUpdateFileUtils::CalculateFileHash(PakFile);
+		AddAdditionalFile(ContainerInfo, FPaths::ChangeExtension(PakFile, TEXT("sig")));
+		const FString ContainerStem = FPaths::ChangeExtension(UcasFile, TEXT(""));
+		for (int32 PartitionIndex = 1; ; ++PartitionIndex)
+		{
+			const FString Partition = FString::Printf(TEXT("%s_s%d.ucas"), *ContainerStem, PartitionIndex);
+			if (!PlatformFile.FileExists(*Partition))
+			{
+				break;
+			}
+			AddAdditionalFile(ContainerInfo, Partition);
+		}
 		OutContainerInfos.Add(ContainerInfo);
 	}
 
@@ -1085,16 +1118,7 @@ void FHotUpdateBaseVersionBuilder::CollectContainerFiles(
 	PlatformFile.FindFilesRecursively(PakFiles, *SearchDir, TEXT("pak"));
 	for (const FString& PakFile : PakFiles)
 	{
-		bool bAlreadyCollected = false;
-		for (const FString& UtocFile : UtocFiles)
-		{
-			if (FPaths::GetBaseFilename(UtocFile) == FPaths::GetBaseFilename(PakFile))
-			{
-				bAlreadyCollected = true;
-				break;
-			}
-		}
-		if (bAlreadyCollected)
+		if (PlatformFile.FileExists(*FPaths::ChangeExtension(PakFile, TEXT("utoc"))))
 		{
 			continue;
 		}
@@ -1105,9 +1129,11 @@ void FHotUpdateBaseVersionBuilder::CollectContainerFiles(
 		ContainerInfo.PakFile.Size = IFileManager::Get().FileSize(*PakFile);
 		ContainerInfo.PakFile.Hash = UHotUpdateFileUtils::CalculateFileHash(PakFile);
 		ContainerInfo.ContainerType = ContainerType;
+		AddAdditionalFile(ContainerInfo, FPaths::ChangeExtension(PakFile, TEXT("sig")));
 
 		OutContainerInfos.Add(ContainerInfo);
 	}
+	return true;
 }
 
 bool FHotUpdateBaseVersionBuilder::BuildManifestJson(
@@ -1123,6 +1149,8 @@ bool FHotUpdateBaseVersionBuilder::BuildManifestJson(
 	OutVersionObject->SetStringField(TEXT("version"), CurrentConfig.VersionString);
 	OutVersionObject->SetStringField(TEXT("platform"), HotUpdateUtils::GetPlatformString(CurrentConfig.Platform));
 	OutVersionObject->SetNumberField(TEXT("timestamp"), FDateTime::Now().ToUnixTimestamp());
+	OutVersionObject->SetStringField(TEXT("assetFormat"),
+		GetDefault<UProjectPackagingSettings>()->bUseIoStore ? TEXT("iostore") : TEXT("pak"));
 
 	RootObject->SetObjectField(TEXT("version"), OutVersionObject);
 
@@ -1135,27 +1163,7 @@ bool FHotUpdateBaseVersionBuilder::BuildManifestJson(
 			Container.ContainerType == EHotUpdateContainerType::Base ? TEXT("base") : TEXT("patch"));
 		ChunkObject->SetStringField(TEXT("version"), CurrentConfig.VersionString);
 
-		// IoStore 格式字段
-		if (!Container.UtocFile.Path.IsEmpty())
-		{
-			ChunkObject->SetStringField(TEXT("utocPath"), Container.UtocFile.Path);
-			ChunkObject->SetNumberField(TEXT("utocSize"), Container.UtocFile.Size);
-			ChunkObject->SetStringField(TEXT("utocHash"), Container.UtocFile.Hash);
-		}
-		if (!Container.UcasFile.Path.IsEmpty())
-		{
-			ChunkObject->SetStringField(TEXT("ucasPath"), Container.UcasFile.Path);
-			ChunkObject->SetNumberField(TEXT("ucasSize"), Container.UcasFile.Size);
-			ChunkObject->SetStringField(TEXT("ucasHash"), Container.UcasFile.Hash);
-		}
-
-		// 传统 Pak 格式字段
-		if (!Container.PakFile.Path.IsEmpty())
-		{
-			ChunkObject->SetStringField(TEXT("pakPath"), Container.PakFile.Path);
-			ChunkObject->SetNumberField(TEXT("pakSize"), Container.PakFile.Size);
-			ChunkObject->SetStringField(TEXT("pakHash"), Container.PakFile.Hash);
-		}
+		UHotUpdateFileUtils::WriteContainerFilesToJson(*ChunkObject, Container);
 
 		OutChunksArray.Add(MakeShareable(new FJsonValueObject(ChunkObject)));
 	}

@@ -5,7 +5,7 @@
 #include "CoreMinimal.h"
 #include "Widgets/SCompoundWidget.h"
 #include "Widgets/Input/SSearchBox.h"
-#include "Core/HotUpdateTypes.h"
+#include "HotUpdateEditorTypes.h"
 
 template<typename ItemType> class SListView;
 class ITableRow;

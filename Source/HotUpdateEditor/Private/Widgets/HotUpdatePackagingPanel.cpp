@@ -351,7 +351,9 @@ TSharedRef<SWidget> SHotUpdatePackagingPanel::CreateBasicSettings()
 			.Padding(8, 4)
 			[
 				SNew(SCheckBox)
-				.IsChecked(PackageConfig.OutputFormat == EHotUpdateOutputFormat::Pak ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
+				.IsChecked_Lambda([this] {
+					return PackageConfig.OutputFormat == EHotUpdateOutputFormat::Pak ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+				})
 				.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState) {
 					if (NewState == ECheckBoxState::Checked)
 						PackageConfig.OutputFormat = EHotUpdateOutputFormat::Pak;
@@ -367,7 +369,9 @@ TSharedRef<SWidget> SHotUpdatePackagingPanel::CreateBasicSettings()
 			.Padding(8, 4)
 			[
 				SNew(SCheckBox)
-				.IsChecked(PackageConfig.OutputFormat == EHotUpdateOutputFormat::IoStore ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
+				.IsChecked_Lambda([this] {
+					return PackageConfig.OutputFormat == EHotUpdateOutputFormat::IoStore ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+				})
 				.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState) {
 					if (NewState == ECheckBoxState::Checked)
 						PackageConfig.OutputFormat = EHotUpdateOutputFormat::IoStore;

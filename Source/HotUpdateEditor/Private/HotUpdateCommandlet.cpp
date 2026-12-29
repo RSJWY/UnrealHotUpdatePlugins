@@ -155,6 +155,7 @@ bool UHotUpdateCommandlet::ParseCommandLine(const FString& Params)
 	// 解析跳过 Cook 参数
 	bSkipCook = FParse::Param(*Params, TEXT("skipcook"));
 	bIncrementalCook = FParse::Param(*Params, TEXT("incrementalcook"));
+	bUseIoStore = FParse::Param(*Params, TEXT("iostore"));
 
 	// 解析帮助标志
 	bShowHelp = FParse::Param(*Params, TEXT("help"));
@@ -203,6 +204,7 @@ void UHotUpdateCommandlet::ShowHelp()
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -textureformat        Android 纹理格式: ETC2, ASTC, DXT, Multi (base 模式, 默认 ETC2)"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -skipcook             跳过 Cook 步骤 (patch 模式，默认会先 Cook)"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -incrementalcook      启用增量 Cook，只 Cook 有变更的资源 (patch 模式)"));
+	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -iostore              为 IoStore 首包构建 IoStore 资源补丁 (patch 模式)"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -chunkstrategy        分包策略: None(不分包), Size(按大小分包)"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -chunksize            分包大小，单位MB (默认256，配合 -chunkstrategy=Size 使用)"));
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  -help                 显示帮助信息"));
@@ -366,6 +368,7 @@ int32 UHotUpdateCommandlet::ExecutePatchPackage()
 	Config.BaseFileManifestPath.FilePath = ManifestPath;
 	Config.bSkipCook = bSkipCook;
 	Config.bIncrementalCook = bIncrementalCook;
+	Config.IoStoreConfig.bUseIoStore = bUseIoStore;
 	Config.bSkipBuild = bSkipBuild;
 	Config.bSynchronousMode = true;
 

@@ -67,6 +67,10 @@ void UHotUpdateDownloaderBase::AddContainerFiles(const FHotUpdateContainerInfo& 
 	DownloadFile(Container.UtocFile);
 	DownloadFile(Container.UcasFile);
 	DownloadFile(Container.PakFile);
+	for (const FHotUpdateFileInfo& File : Container.AdditionalFiles)
+	{
+		DownloadFile(File);
+	}
 }
 
 void UHotUpdateDownloaderBase::StartDownload()

@@ -440,7 +440,7 @@ struct HOTUPDATEEDITOR_API FHotUpdateIoStoreConfig
 		, CompressionLevel(4)
 		, bEncryptIndex(false)
 		, bEncryptContent(false)
-		, bUseIoStore(true)
+		, bUseIoStore(false)
 	{
 	}
 };
@@ -698,6 +698,9 @@ struct HOTUPDATEEDITOR_API FHotUpdateDiffReport
  */
 struct HOTUPDATEEDITOR_API FHotUpdateBaseManifestData
 {
+	/// 基础版 UE 资源的容器格式。旧版清单可能没有记录。
+	FString AssetFormat;
+
 	/// UE 资产 Hash 映射（仅 .uasset/.umap）
 	TMap<FString, FString> AssetHashes;
 

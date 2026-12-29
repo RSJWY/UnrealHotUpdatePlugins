@@ -25,7 +25,10 @@ public:
 	static bool CookAssets(EHotUpdatePlatform Platform);
 
 	/** 增量 Cook 指定资源（不含依赖收集） */
-	static bool CookAssets(EHotUpdatePlatform Platform, const TArray<FString>& AssetsToCook);
+	static bool CookAssets(EHotUpdatePlatform Platform, const TArray<FString>& AssetsToCook, bool bUseIoStore = false);
+
+	/** 补丁 Cook 输出目录。IoStore 补丁单独保存带内联材质着色器的 Cook 产物。 */
+	static FString GetPatchCookedPlatformDir(EHotUpdatePlatform Platform, bool bUseIoStore);
 
 	/**
 	 * 收集硬依赖并过滤引擎资产（必须在主线程调用）

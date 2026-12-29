@@ -160,7 +160,7 @@ private:
 	 * @param ContainerType 容器类型（Base/Patch）
 	 * @param OutContainerInfos 输出容器信息数组
 	 */
-	static void CollectContainerFiles(
+	static bool CollectContainerFiles(
 		const FString& SearchDir,
 		const FString& BaseDir,
 		EHotUpdateContainerType ContainerType,

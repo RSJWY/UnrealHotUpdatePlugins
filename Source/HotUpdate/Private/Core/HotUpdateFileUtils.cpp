@@ -1,6 +1,8 @@
 // Copyright czm. All Rights Reserved.
 
 #include "Core/HotUpdateFileUtils.h"
+#include "Misc/PackageName.h"
+#include "Misc/Paths.h"
 #include "HotUpdate.h"
 #include "HAL/PlatformFileManager.h"
 #include "HAL/FileManager.h"
@@ -128,7 +130,14 @@ bool UHotUpdateFileUtils::HexToBytes(const FString& HexString, TArray<uint8>& Ou
 
 bool UHotUpdateFileUtils::IsEngineAsset(const FString& PackagePath)
 {
-	return PackagePath.Contains(TEXT("/Engine/"));
+	if (PackagePath.StartsWith(TEXT("/Engine/")))
+	{
+		return true;
+	}
+
+	FString Filename;
+	return FPackageName::TryConvertLongPackageNameToFilename(PackagePath, Filename)
+		&& FPaths::IsUnderDirectory(FPaths::ConvertRelativePathToFull(Filename), FPaths::ConvertRelativePathToFull(FPaths::EngineDir()));
 }
 
 bool UHotUpdateFileUtils::ParseManifestFromJson(const FString& JsonString, FHotUpdateManifest& OutManifest)
@@ -200,6 +209,26 @@ bool UHotUpdateFileUtils::ParseManifestFromJson(const FString& JsonString, FHotU
 			ContainerObject->TryGetNumberField(TEXT("pakSize"), Container.PakFile.Size);
 			ContainerObject->TryGetStringField(TEXT("pakHash"), Container.PakFile.Hash);
 
+			const TArray<TSharedPtr<FJsonValue>>* AdditionalFiles = nullptr;
+			if (ContainerObject->TryGetArrayField(TEXT("additionalFiles"), AdditionalFiles))
+			{
+				for (const TSharedPtr<FJsonValue>& Value : *AdditionalFiles)
+				{
+					const TSharedPtr<FJsonObject>* FileObject = nullptr;
+					FHotUpdateFileInfo File;
+					if (!Value->TryGetObject(FileObject)
+						|| !(*FileObject)->TryGetStringField(TEXT("path"), File.Path)
+						|| !(*FileObject)->TryGetNumberField(TEXT("size"), File.Size)
+						|| !(*FileObject)->TryGetStringField(TEXT("hash"), File.Hash)
+						|| File.Path.IsEmpty() || File.Size <= 0 || File.Hash.IsEmpty())
+					{
+						UE_LOG(LogHotUpdate, Error, TEXT("Invalid additional container file: %s"), *Container.ContainerName);
+						return false;
+					}
+					Container.AdditionalFiles.Add(MoveTemp(File));
+				}
+			}
+
 			// 解析容器类型（字符串格式：base_xxx / patch_xxx）
 			FString ContainerTypeStr;
 			if (ContainerObject->TryGetStringField(TEXT("containerType"), ContainerTypeStr))
@@ -265,27 +294,7 @@ FString UHotUpdateFileUtils::ManifestToJsonString(const FHotUpdateManifest& Mani
 		TSharedPtr<FJsonObject> ContainerObject = MakeShareable(new FJsonObject());
 		ContainerObject->SetStringField(TEXT("containerName"), Container.ContainerName);
 
-		// IoStore 格式字段
-		if (!Container.UtocFile.Path.IsEmpty())
-		{
-			ContainerObject->SetStringField(TEXT("utocPath"), Container.UtocFile.Path);
-			ContainerObject->SetNumberField(TEXT("utocSize"), Container.UtocFile.Size);
-			ContainerObject->SetStringField(TEXT("utocHash"), Container.UtocFile.Hash);
-		}
-		if (!Container.UcasFile.Path.IsEmpty())
-		{
-			ContainerObject->SetStringField(TEXT("ucasPath"), Container.UcasFile.Path);
-			ContainerObject->SetNumberField(TEXT("ucasSize"), Container.UcasFile.Size);
-			ContainerObject->SetStringField(TEXT("ucasHash"), Container.UcasFile.Hash);
-		}
-
-		// 传统 Pak 格式字段
-		if (!Container.PakFile.Path.IsEmpty())
-		{
-			ContainerObject->SetStringField(TEXT("pakPath"), Container.PakFile.Path);
-			ContainerObject->SetNumberField(TEXT("pakSize"), Container.PakFile.Size);
-			ContainerObject->SetStringField(TEXT("pakHash"), Container.PakFile.Hash);
-		}
+		WriteContainerFilesToJson(*ContainerObject, Container);
 
 		// 容器类型
 		ContainerObject->SetStringField(TEXT("containerType"),
@@ -302,4 +311,34 @@ FString UHotUpdateFileUtils::ManifestToJsonString(const FHotUpdateManifest& Mani
 	FJsonSerializer::Serialize(JsonObject.ToSharedRef(), Writer);
 
 	return OutputString;
+}
+
+void UHotUpdateFileUtils::WriteContainerFilesToJson(FJsonObject& Object, const FHotUpdateContainerInfo& Container)
+{
+	auto WriteFile = [&Object](const FString& Prefix, const FHotUpdateFileInfo& File)
+	{
+		if (!File.Path.IsEmpty())
+		{
+			Object.SetStringField(Prefix + TEXT("Path"), File.Path);
+			Object.SetNumberField(Prefix + TEXT("Size"), File.Size);
+			Object.SetStringField(Prefix + TEXT("Hash"), File.Hash);
+		}
+	};
+	WriteFile(TEXT("utoc"), Container.UtocFile);
+	WriteFile(TEXT("ucas"), Container.UcasFile);
+	WriteFile(TEXT("pak"), Container.PakFile);
+
+	if (!Container.AdditionalFiles.IsEmpty())
+	{
+		TArray<TSharedPtr<FJsonValue>> AdditionalFiles;
+		for (const FHotUpdateFileInfo& File : Container.AdditionalFiles)
+		{
+			TSharedRef<FJsonObject> FileObject = MakeShared<FJsonObject>();
+			FileObject->SetStringField(TEXT("path"), File.Path);
+			FileObject->SetNumberField(TEXT("size"), File.Size);
+			FileObject->SetStringField(TEXT("hash"), File.Hash);
+			AdditionalFiles.Add(MakeShared<FJsonValueObject>(FileObject));
+		}
+		Object.SetArrayField(TEXT("additionalFiles"), AdditionalFiles);
+	}
 }

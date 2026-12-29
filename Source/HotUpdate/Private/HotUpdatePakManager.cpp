@@ -8,6 +8,7 @@
 #include "Misc/CoreDelegates.h"
 #include "HAL/PlatformFileManager.h"
 #include "Misc/Paths.h"
+#include "IO/IoDispatcher.h"
 #include "Misc/FileHelper.h"
 #include "Misc/CommandLine.h"
 
@@ -59,6 +60,12 @@ FPakPlatformFile* FHotUpdatePakManager::GetOrInitPakPlatformFile()
 }
 
 bool FHotUpdatePakManager::MountPak(const FString& PakPath, int32 PakOrder, const FString& EncryptionKey)
+{
+	return MountPakInternal(PakPath, PakOrder, EncryptionKey,
+		FPaths::FileExists(*FPaths::ChangeExtension(PakPath, TEXT("utoc"))));
+}
+
+bool FHotUpdatePakManager::MountPakInternal(const FString& PakPath, int32 PakOrder, const FString& EncryptionKey, bool bMountIoStore)
 {
 	// 检查是否已挂载
 	if (IsPakMounted(PakPath))
@@ -135,7 +142,14 @@ bool FHotUpdatePakManager::MountPak(const FString& PakPath, int32 PakOrder, cons
 		}
 	}
 
-	const bool bSuccess = PakPlatformFile->Mount(*PakPath, PakOrder);
+	FPakMountArgs MountArgs;
+	MountArgs.PakFilename = *PakPath;
+	MountArgs.PakOrder = PakOrder;
+	if (!bMountIoStore)
+	{
+		MountArgs.MountOptions.MountFlags |= FPakMountOptions::EMountFlags::SkipContainerFile;
+	}
+	const bool bSuccess = PakPlatformFile->Mount(MountArgs);
 	if (bSuccess)
 	{
 		// 添加到已挂载列表并更新索引
@@ -156,6 +170,7 @@ bool FHotUpdatePakManager::MountPak(const FString& PakPath, int32 PakOrder, cons
 
 int32 FHotUpdatePakManager::MountManifestPaks(const FHotUpdateManifest& Manifest, const FHotUpdateVersionInfo& FallbackVersion)
 {
+	TArray<FString> NewlyMountedPaks;
 	int32 MountedCount = 0;
 
 	for (const FHotUpdateContainerInfo& Container : Manifest.Containers)
@@ -165,33 +180,45 @@ int32 FHotUpdatePakManager::MountManifestPaks(const FHotUpdateManifest& Manifest
 		const FHotUpdateVersionInfo ContainerVersion = Container.Version.IsEmpty() ? FallbackVersion : FHotUpdateVersionInfo::FromString(Container.Version);
 		const int32 PakOrder = CalculatePakOrder(ContainerVersion);
 
-		if (!Container.PakFile.Path.IsEmpty())
+		const bool bIoStore = !Container.UtocFile.Path.IsEmpty();
+		const FString PakPath = ContainerPakDir / Container.PakFile.Path;
+		if (Container.PakFile.Path.IsEmpty()
+			|| (bIoStore && (!FPaths::IsSamePath(FPaths::ChangeExtension(Container.PakFile.Path, TEXT("utoc")), Container.UtocFile.Path)
+				|| !FPaths::IsSamePath(FPaths::ChangeExtension(Container.PakFile.Path, TEXT("ucas")), Container.UcasFile.Path)
+				|| !FPaths::FileExists(*(ContainerPakDir / Container.UtocFile.Path))
+				|| !FPaths::FileExists(*(ContainerPakDir / Container.UcasFile.Path)))))
 		{
-			const FString PakFilePath = ContainerPakDir / Container.PakFile.Path;
-			if (MountPak(PakFilePath, PakOrder))
-			{
-				MountedCount++;
-				UE_LOG(LogHotUpdate, Log, TEXT("Mounted pak: %s"), *PakFilePath);
-			}
-			else
-			{
-				UE_LOG(LogHotUpdate, Warning, TEXT("Failed to mount pak: %s"), *PakFilePath);
-			}
+			UE_LOG(LogHotUpdate, Error, TEXT("Incomplete container in manifest: %s"), *Container.ContainerName);
+			break;
 		}
 
-		if (!Container.UtocFile.Path.IsEmpty())
+		if (bIoStore && (!FIoDispatcher::IsInitialized()
+			|| !FIoDispatcher::Get().DoesChunkExist(CreateIoChunkId(0, 0, EIoChunkType::ScriptObjects))))
 		{
-			const FString UtocFilePath = ContainerPakDir / Container.UtocFile.Path;
-			if (MountPak(UtocFilePath, PakOrder))
-			{
-				MountedCount++;
-				UE_LOG(LogHotUpdate, Log, TEXT("Mounted IoStore: %s"), *UtocFilePath);
-			}
-			else
-			{
-				UE_LOG(LogHotUpdate, Warning, TEXT("Failed to mount IoStore: %s"), *UtocFilePath);
-			}
+			UE_LOG(LogHotUpdate, Error, TEXT("IoStore patch requires a mounted global container: %s"), *Container.ContainerName);
+			break;
 		}
+
+		// FPakPlatformFile 挂载 .pak 时会同时挂载同名 .utoc 和 .ucas。
+		const bool bAlreadyMounted = IsPakMounted(PakPath);
+		if (!MountPakInternal(PakPath, PakOrder, FString(), bIoStore))
+		{
+			break;
+		}
+		if (!bAlreadyMounted)
+		{
+			NewlyMountedPaks.Add(PakPath);
+		}
+		++MountedCount;
+	}
+
+	if (MountedCount != Manifest.Containers.Num())
+	{
+		for (int32 Index = NewlyMountedPaks.Num() - 1; Index >= 0; --Index)
+		{
+			UnmountPak(NewlyMountedPaks[Index]);
+		}
+		return 0;
 	}
 
 	return MountedCount;

@@ -78,7 +78,8 @@ FHotUpdateCustomPackageResult FHotUpdateCustomPackageBuilder::ExecuteBuild(const
 	if (AssetPathsToCook.Num() > 0)
 	{
 		UpdateProgress(Config.bIncrementalCook ? TEXT("增量 Cook 资源") : TEXT("全量 Cook 资源"), TEXT(""), 0, AssetPathsToCook.Num());
-		if (!FHotUpdatePackageHelper::CookAssets(Config.Platform, Config.bIncrementalCook ? AssetPathsToCook : TArray<FString>()))
+		if (!FHotUpdatePackageHelper::CookAssets(Config.Platform,
+			Config.bIncrementalCook ? AssetPathsToCook : TArray<FString>(), Config.IoStoreConfig.bUseIoStore))
 		{
 			Result.bSuccess = false;
 			Result.ErrorMessage = TEXT("Cook 资源失败");
@@ -92,7 +93,7 @@ FHotUpdateCustomPackageResult FHotUpdateCustomPackageBuilder::ExecuteBuild(const
 	TArray<FString> ValidNonAssetPaths;
 	TMap<FString, FString> AllVirtualToDisk;
 
-	FString CookedPlatformDir = HotUpdateUtils::GetCookedPlatformDir(Config.Platform);
+	FString CookedPlatformDir = FHotUpdatePackageHelper::GetPatchCookedPlatformDir(Config.Platform, Config.IoStoreConfig.bUseIoStore);
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("自定义打包: 输入 uasset %d 个, 非资产 %d 个"), Config.UAssetFilePaths.Num(), Config.NonAssetFilePaths.Num());
 
 	// uasset 文件：磁盘路径转虚拟路径（IoStoreBuilder 需要虚拟路径来查找 Cooked 文件）
@@ -216,7 +217,6 @@ FHotUpdateCustomPackageResult FHotUpdateCustomPackageBuilder::ExecuteBuild(const
 		FHotUpdateIoStoreBuilder IoStoreBuilder;
 
 		FHotUpdateIoStoreConfig IoStoreConfig = Config.IoStoreConfig;
-		IoStoreConfig.bUseIoStore = false;
 		IoStoreConfig.ContainerName = Config.CustomPakName.IsEmpty()
 			? FString::Printf(TEXT("%s_%d_P"), *Config.PatchVersion, Config.PakPriority)
 			: Config.CustomPakName;
