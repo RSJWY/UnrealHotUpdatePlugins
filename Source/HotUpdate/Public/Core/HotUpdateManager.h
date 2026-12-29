@@ -87,6 +87,8 @@ public:
 	UFUNCTION(BlueprintPure, Category = "HotUpdate|State")
 	FHotUpdateVersionInfo GetLatestVersion() const { return LatestVersion; }
 
+	const FHotUpdateVersionCheckResult& GetVersionCheckResult() const { return VersionCheckResult; }
+
 	/// 获取下载进度
 	UFUNCTION(BlueprintPure, Category = "HotUpdate|State")
 	FHotUpdateProgress GetDownloadProgress() const { return DownloadProgress; }
@@ -140,6 +142,7 @@ protected:
 	/// 下载完成回调
 	UFUNCTION()
 	void HandleDownloadComplete(bool bSuccess, const FString& ErrorMessage);
+	void FailDownload(EHotUpdateError ErrorType, const FString& ErrorMessage);
 
 private:
 	// == 初始化与销毁子步骤（Initialize / Deinitialize 按顺序调用） ==

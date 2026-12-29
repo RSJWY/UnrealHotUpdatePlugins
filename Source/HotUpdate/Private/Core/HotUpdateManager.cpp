@@ -25,6 +25,17 @@ namespace
 	/// 启动自动检查的延迟秒数（留出首帧地图与 Widget 初始化时间）
 	constexpr float AutoCheckDelaySeconds = 1.0f;
 
+	FString GetVersionRequestError(const FHttpResponsePtr& Response, bool bRequestSucceeded)
+	{
+		if (!bRequestSucceeded || !Response.IsValid())
+		{
+			return TEXT("Network request failed");
+		}
+
+		const int32 Status = Response->GetResponseCode();
+		return EHttpResponseCodes::IsOk(Status) ? FString() : FString::Printf(TEXT("Unexpected HTTP status: %d"), Status);
+	}
+
 	struct FLocalCopyTask
 	{
 		FString SourcePath;
@@ -306,6 +317,7 @@ bool UHotUpdateManager::StartDownload()
 	if (!Downloader)
 	{
 		UE_LOG(LogHotUpdate, Error, TEXT("Downloader not initialized"));
+		FailDownload(EHotUpdateError::DownloadFailed, TEXT("下载服务未初始化"));
 		return false;
 	}
 
@@ -892,10 +904,7 @@ bool UHotUpdateManager::StartLocalCopy()
 	auto FailBeforeCopy = [this](const FString& Message) -> bool
 	{
 		UE_LOG(LogHotUpdate, Error, TEXT("Local copy preflight failed: %s"), *Message);
-		VersionCheckResult.ErrorMessage = Message;
-		VersionCheckResult.ErrorCode = EHotUpdateError::LocalSourceError;
-		SetState(EHotUpdateState::Failed);
-		OnError.Broadcast(EHotUpdateError::LocalSourceError, Message);
+		FailDownload(EHotUpdateError::LocalSourceError, Message);
 		return false;
 	};
 
@@ -1133,38 +1142,35 @@ void UHotUpdateManager::HandleDownloadComplete(bool bSuccess, const FString& Err
 		return;
 	}
 
-	if (bSuccess)
-	{
-		UE_LOG(LogHotUpdate, Log, TEXT("Download completed successfully"));
-		SetState(EHotUpdateState::Downloaded);
-	}
-	else
+	if (!bSuccess)
 	{
 		UE_LOG(LogHotUpdate, Error, TEXT("Download failed: %s"), *ErrorMessage);
-		OnError.Broadcast(EHotUpdateError::DownloadFailed, ErrorMessage);
-		SetState(EHotUpdateState::Failed);
+		FailDownload(EHotUpdateError::DownloadFailed, ErrorMessage);
+		return;
 	}
 
-	OnDownloadComplete.Broadcast(bSuccess);
+	UE_LOG(LogHotUpdate, Log, TEXT("Download completed successfully"));
+	TSharedPtr<FControlFlowNode> DownloadStep = MoveTemp(FlowContext.DownloadFlowHandle);
+	SetState(EHotUpdateState::Downloaded);
+	OnDownloadComplete.Broadcast(true);
+	if (DownloadStep.IsValid())
+	{
+		DownloadStep->ContinueFlow();
+	}
+}
 
-	// 推进 Flow
-	if (bSuccess)
+void UHotUpdateManager::FailDownload(EHotUpdateError ErrorType, const FString& ErrorMessage)
+{
+	VersionCheckResult.ErrorCode = ErrorType;
+	VersionCheckResult.ErrorMessage = ErrorMessage;
+	SetState(EHotUpdateState::Failed);
+	FlowContext.DownloadFlowHandle.Reset();
+	if (FlowContext.Flow.IsValid() && FlowContext.Flow->IsRunning())
 	{
-		if (FlowContext.DownloadFlowHandle.IsValid())
-		{
-			FlowContext.DownloadFlowHandle->ContinueFlow();
-			FlowContext.DownloadFlowHandle.Reset();
-		}
+		FlowContext.Flow->CancelFlow();
 	}
-	else
-	{
-		// 下载失败，取消整个 Flow
-		if (FlowContext.Flow.IsValid() && FlowContext.Flow->IsRunning())
-		{
-			FlowContext.Flow->CancelFlow();
-		}
-		FlowContext.DownloadFlowHandle.Reset();
-	}
+	OnDownloadComplete.Broadcast(false);
+	OnError.Broadcast(ErrorType, ErrorMessage);
 }
 
 void UHotUpdateManager::CalculateIncrementalDownload(
@@ -1367,10 +1373,11 @@ void UHotUpdateManager::StepFetchLatest(FControlFlowNodeRef FlowHandle)
 
 void UHotUpdateManager::OnLatestResponse(TSharedPtr<IHttpRequest> Request, TSharedPtr<IHttpResponse> Response, bool bSuccess)
 {
-	if (!bSuccess || !Response.IsValid())
+	const FString RequestError = GetVersionRequestError(Response, bSuccess);
+	if (!RequestError.IsEmpty())
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Flow: Latest version fetch failed"));
-		FailFlowAndNotify(EHotUpdateError::NetworkError, TEXT("Network request failed"), FlowContext.LatestFlowHandle);
+		UE_LOG(LogHotUpdate, Error, TEXT("Flow: Latest version fetch failed: %s"), *RequestError);
+		FailFlowAndNotify(EHotUpdateError::NetworkError, RequestError, FlowContext.LatestFlowHandle);
 		return;
 	}
 
@@ -1468,10 +1475,11 @@ void UHotUpdateManager::StepFetchManifest(FControlFlowNodeRef FlowHandle)
 
 void UHotUpdateManager::OnManifestResponse(TSharedPtr<IHttpRequest> Request, TSharedPtr<IHttpResponse> Response, bool bSuccess)
 {
-	if (!bSuccess || !Response.IsValid())
+	const FString RequestError = GetVersionRequestError(Response, bSuccess);
+	if (!RequestError.IsEmpty())
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Flow: Manifest fetch failed"));
-		FailFlowAndNotify(EHotUpdateError::NetworkError, TEXT("Network request failed"), FlowContext.ManifestFlowHandle);
+		UE_LOG(LogHotUpdate, Error, TEXT("Flow: Manifest fetch failed: %s"), *RequestError);
+		FailFlowAndNotify(EHotUpdateError::NetworkError, RequestError, FlowContext.ManifestFlowHandle);
 		return;
 	}
 
@@ -1576,31 +1584,20 @@ void UHotUpdateManager::StepDownload(FControlFlowNodeRef FlowHandle)
 		return;
 	}
 
-	// 提前赋值，防止 bAutoDownload 下回调在 ContinueFlow 前先到达导致竞态
+	// 先保存节点，支持没有待下载文件时同步完成。
 	FlowContext.DownloadFlowHandle = FlowHandle;
 
 	const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
-	if (Settings && Settings->bAutoDownload)
+	if (!Settings || !Settings->bAutoDownload)
 	{
-		// bAutoDownload=True：StepProcessVersionCheck 之后，OnVersionCheckComplete 回调可能已经
-		// 触发了 StartDownload。如果下载已在进行中，这里直接等待完成。
-		if (GetCurrentState() != EHotUpdateState::Downloading)
-		{
-			if (!StartDownload())
-			{
-				UE_LOG(LogHotUpdate, Error, TEXT("Flow: Auto-download failed to start, cancelling flow"));
-				FlowContext.DownloadFlowHandle.Reset();
-				FlowHandle->CancelFlow();
-				return;
-			}
-		}
-		UE_LOG(LogHotUpdate, Log, TEXT("Flow: Download step (auto), waiting for completion..."));
+		UE_LOG(LogHotUpdate, Log, TEXT("Flow: Waiting for user to start update"));
+		return;
 	}
-	else
+
+	// 版本检查回调也可以启动文件传输。
+	if (GetCurrentState() == EHotUpdateState::UpdateAvailable)
 	{
-		// bAutoDownload=False：等待用户调用 StartDownload()。
-		// StartDownload() 会通过 HandleDownloadComplete → ContinueFlow。
-		UE_LOG(LogHotUpdate, Log, TEXT("Flow: Download step (manual), waiting for user StartDownload()..."));
+		StartDownload();
 	}
 }
 
@@ -1645,9 +1642,9 @@ void UHotUpdateManager::OnFlowCancel()
 
 void UHotUpdateManager::FailFlowAndNotify(EHotUpdateError ErrorType, const FString& ErrorMessage, TSharedPtr<FControlFlowNode> FlowHandle)
 {
-	SetState(EHotUpdateState::Failed);
 	VersionCheckResult.ErrorMessage = ErrorMessage;
 	VersionCheckResult.ErrorCode = ErrorType;
+	SetState(EHotUpdateState::Failed);
 	OnError.Broadcast(ErrorType, ErrorMessage);
 	OnVersionCheckComplete.Broadcast(VersionCheckResult);
 

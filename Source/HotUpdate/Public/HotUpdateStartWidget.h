@@ -41,16 +41,10 @@ private:
 	void HandleStateChanged(EHotUpdateState NewState);
 
 	UFUNCTION()
-	void HandleVersionCheckComplete(const FHotUpdateVersionCheckResult& Result);
-
-	UFUNCTION()
 	void HandleDownloadProgress(const FHotUpdateProgress& Progress);
 
 	UFUNCTION()
 	void HandleApplyComplete(bool bSuccess, const FString& ErrorMessage);
-
-	UFUNCTION()
-	void HandleError(EHotUpdateError ErrorType, const FString& ErrorMessage);
 
 	UFUNCTION()
 	void HandleRetryClicked();
@@ -61,8 +55,11 @@ private:
 	UFUNCTION()
 	void HandleEnterClicked();
 
-	void ScheduleEnterTargetMap();
-	void SetStatus(const FString& Text);
+	bool ScheduleEnterTargetMap();
+	void ShowReady(const FText& Title);
+	void ShowError(EHotUpdateError ErrorType, const FString& ErrorMessage);
+	void ShowStatus(const FText& Title, const FText& Detail, const FLinearColor& Color, bool bShowProgress = false);
+	void ShowActions(UButton* Primary, bool bCanEnter);
 	void UpdateVersionLabel();
 
 private:
@@ -70,13 +67,25 @@ private:
 	TObjectPtr<UTextBlock> StatusText;
 
 	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> VersionText;
+	TObjectPtr<UTextBlock> CurrentVersionText;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> LatestVersionText;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> ModeText;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTextBlock> DetailText;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UProgressBar> ProgressBar;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> CheckButtonText;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> DownloadButtonText;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UButton> RetryButton;
@@ -91,6 +100,4 @@ private:
 	TObjectPtr<UHotUpdateManager> HotUpdateManager;
 
 	FTimerHandle EnterTimerHandle;
-	bool bButtonsBound = false;
-	bool bEnterScheduled = false;
 };
