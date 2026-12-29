@@ -8,7 +8,7 @@ DEFINE_LOG_CATEGORY(LogHotUpdate);
 
 #define LOCTEXT_NAMESPACE "FHotUpdateModule"
 
-class FHotUpdateModule : public IModuleInterface
+class FHotUpdateModule : public FDefaultGameModuleImpl
 {
 public:
 	virtual void StartupModule() override

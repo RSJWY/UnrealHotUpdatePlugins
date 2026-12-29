@@ -41,3 +41,14 @@ void AHotUpdateStartGameMode::StartPlay()
 		}
 	}
 }
+
+void AHotUpdateStartGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (StartWidget)
+	{
+		StartWidget->RemoveFromParent();
+		StartWidget = nullptr;
+	}
+
+	Super::EndPlay(EndPlayReason);
+}

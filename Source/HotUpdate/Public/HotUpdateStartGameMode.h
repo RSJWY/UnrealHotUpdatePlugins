@@ -22,6 +22,7 @@ public:
 	AHotUpdateStartGameMode();
 
 	virtual void StartPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 protected:
 	/// 创建的启动界面类（默认使用纯 C++ 的 UHotUpdateStartWidget，子类蓝图可替换）

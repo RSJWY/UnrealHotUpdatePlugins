@@ -353,6 +353,13 @@ void UHotUpdateStartWidget::EnterTargetMap()
 		return;
 	}
 
+	// 启动界面挂在 GameViewport 上，切图不会自动销毁；不主动移除会盖住新场景并拦截输入
+	if (GetWorld())
+	{
+		GetWorld()->GetTimerManager().ClearTimer(EnterTimerHandle);
+	}
+	RemoveFromParent();
+
 	UE_LOG(LogHotUpdate, Log, TEXT("HotUpdateStartWidget: opening target game map %s"), *Settings->TargetGameMap);
 	UGameplayStatics::OpenLevel(this, FName(*Settings->TargetGameMap), true);
 }
