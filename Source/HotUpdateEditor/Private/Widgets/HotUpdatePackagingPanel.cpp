@@ -910,6 +910,54 @@ void SHotUpdatePackagingPanel::RefreshSavedBaseVersions()
 	RefreshVersionSelectOptions();
 }
 
+void SHotUpdatePackagingPanel::SelectBaseVersion(const FHotUpdateVersionSelectItem& Version, EHotUpdatePlatform Platform)
+{
+	if (bIsPackaging)
+	{
+		FHotUpdateNotificationHelper::ShowErrorNotification(LOCTEXT("CannotChangeBuildBaseline", "正在打包，请结束当前构建后再选择基准版本。"));
+		return;
+	}
+
+	for (const TSharedPtr<EHotUpdatePlatform>& Option : PlatformOptions)
+	{
+		if (*Option == Platform)
+		{
+			SelectedPlatform = Option;
+			PackageConfig.Platform = Platform;
+			PlatformComboBox->SetSelectedItem(Option);
+			break;
+		}
+	}
+	RefreshVersionSelectOptions();
+	for (const TSharedPtr<FHotUpdateVersionSelectItem>& Option : VersionSelectOptions)
+	{
+		if (Option->VersionString == Version.VersionString)
+		{
+			SelectedVersion = Option;
+			PackageConfig.BasedOnVersion = Option->VersionString;
+			PackageConfig.BaseFileManifestPath = Option->FileManifestPath;
+			VersionSelectComboBox->SetSelectedItem(Option);
+
+			if (Platform == EHotUpdatePlatform::Android)
+			{
+				const FString PlatformDirectory = FPaths::GetCleanFilename(FPaths::GetPath(Option->FileManifestPath));
+				for (const TSharedPtr<EHotUpdateAndroidTextureFormat>& Format : AndroidTextureFormatOptions)
+				{
+					if (PlatformDirectory.Equals(HotUpdateUtils::GetPlatformDirName(Platform, *Format), ESearchCase::IgnoreCase))
+					{
+						SelectedAndroidTextureFormat = Format;
+						PackageConfig.AndroidTextureFormat = *Format;
+						AndroidTextureFormatComboBox->SetSelectedItem(Format);
+						break;
+					}
+				}
+			}
+			return;
+		}
+	}
+	FHotUpdateNotificationHelper::ShowErrorNotification(LOCTEXT("BaselineNoLongerAvailable", "所选基准版本已不存在，请刷新版本管理页。"));
+}
+
 TSharedRef<SWidget> SHotUpdatePackagingPanel::CreateChunkSettings()
 {
 	return SNew(SExpandableArea)

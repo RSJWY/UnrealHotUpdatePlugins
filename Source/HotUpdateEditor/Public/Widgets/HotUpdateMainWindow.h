@@ -72,6 +72,9 @@ private:
 	/** 获取用于原生对话框的最佳父窗口 */
 	TSharedPtr<SWindow> GetBestParentWindow() const;
 
+	/** 从版本管理页跳转到更新版本，并设置打包基准。 */
+	void CreatePatchFromVersion(const FHotUpdateVersionSelectItem& Version, EHotUpdatePlatform Platform);
+
 private:
 	/** 子标签管理器 */
 	TSharedPtr<FTabManager> TabManager;

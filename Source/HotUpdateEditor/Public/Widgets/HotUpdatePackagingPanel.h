@@ -32,6 +32,9 @@ public:
 	/** 刷新已保存的基础版本列表 */
 	void RefreshSavedBaseVersions();
 
+	/** 从版本管理页预选平台和基准版本，不开始构建。 */
+	void SelectBaseVersion(const FHotUpdateVersionSelectItem& Version, EHotUpdatePlatform Platform);
+
 private:
 	/** 创建左侧配置面板 */
 	TSharedRef<SWidget> CreateLeftPanel();

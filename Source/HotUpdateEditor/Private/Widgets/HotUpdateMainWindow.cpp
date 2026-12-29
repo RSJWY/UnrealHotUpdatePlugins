@@ -235,12 +235,25 @@ TSharedRef<SDockTab> SHotUpdateMainWindow::OnSpawnVersionManagementTab(const FSp
 		.Label(LOCTEXT("VersionManagementTab", "版本管理"))
 		[
 			SAssignNew(MutableThis->VersionManagementPanel, SHotUpdateVersionManagementPanel)
+			.OnCreatePatch(MutableThis, &SHotUpdateMainWindow::CreatePatchFromVersion)
 		];
 }
 
 TSharedPtr<SWindow> SHotUpdateMainWindow::GetBestParentWindow() const
 {
 	return FSlateApplication::Get().FindBestParentWindowForDialogs(nullptr);
+}
+
+void SHotUpdateMainWindow::CreatePatchFromVersion(const FHotUpdateVersionSelectItem& Version, EHotUpdatePlatform Platform)
+{
+	if (TabManager.IsValid())
+	{
+		TabManager->TryInvokeTab(HotUpdateTabIds::Packaging);
+		if (PackagingPanel.IsValid())
+		{
+			PackagingPanel->SelectBaseVersion(Version, Platform);
+		}
+	}
 }
 
 #undef LOCTEXT_NAMESPACE

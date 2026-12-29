@@ -28,6 +28,7 @@ public class HotUpdateEditor : ModuleRules
 			"ContentBrowser",
 			"Slate",
 			"SlateCore",
+			"ApplicationCore",
 			"EditorStyle",
 			"ToolMenus",
 			"WorkspaceMenuStructure",
