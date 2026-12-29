@@ -15,10 +15,14 @@
 
 #define LOCTEXT_NAMESPACE "HotUpdateMainWindow"
 
+FSimpleMulticastDelegate SHotUpdateMainWindow::OnVersionHistoryChanged;
+
 void SHotUpdateMainWindow::Construct(const FArguments& InArgs, const TSharedRef<SDockTab>& InMajorTab, const TSharedPtr<SWindow>& InParentWindow)
 {
 	MajorTab = InMajorTab;
 	ParentWindow = InParentWindow;
+
+	OnVersionHistoryChanged.AddSP(this, &SHotUpdateMainWindow::RefreshVersionHistory);
 
 	// 为子标签创建独立的 TabManager（参考 Session Frontend 模式）
 	TabManager = FGlobalTabmanager::Get()->NewTabManager(InMajorTab);
@@ -47,6 +51,29 @@ void SHotUpdateMainWindow::Construct(const FArguments& InArgs, const TSharedRef<
 	[
 		TabManager->RestoreFrom(Layout, InParentWindow).ToSharedRef()
 	];
+}
+
+SHotUpdateMainWindow::~SHotUpdateMainWindow()
+{
+	OnVersionHistoryChanged.RemoveAll(this);
+}
+
+void SHotUpdateMainWindow::RefreshVersionHistory()
+{
+	if (PackagingPanel.IsValid())
+	{
+		PackagingPanel->RefreshSavedBaseVersions();
+	}
+
+	if (VersionManagementPanel.IsValid())
+	{
+		VersionManagementPanel->RefreshVersionList();
+	}
+}
+
+void SHotUpdateMainWindow::NotifyVersionHistoryChanged()
+{
+	OnVersionHistoryChanged.Broadcast();
 }
 
 void SHotUpdateMainWindow::SetInitialTab(int32 TabIndex)

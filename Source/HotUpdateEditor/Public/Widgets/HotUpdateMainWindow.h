@@ -40,8 +40,16 @@ public:
 	/** 构造函数，需要传入 MajorTab 和所属窗口（参考 Session Frontend 模式） */
 	void Construct(const FArguments& InArgs, const TSharedRef<SDockTab>& InMajorTab, const TSharedPtr<SWindow>& InParentWindow);
 
+	~SHotUpdateMainWindow();
+
 	/** 设置初始要显示的 Tab */
 	void SetInitialTab(int32 TabIndex);
+
+	/** 刷新本窗口内各子标签的版本号历史记录（未打开的子标签在首次打开时会自行初始化） */
+	void RefreshVersionHistory();
+
+	/** 公共入口：通知所有打开的热更新工具窗口刷新版本号历史记录（需在游戏线程调用） */
+	static void NotifyVersionHistoryChanged();
 
 	/** 创建默认标签布局 */
 	static TSharedRef<FTabManager::FLayout> CreateDefaultLayout();
@@ -91,4 +99,7 @@ private:
 
 	/** 版本管理面板 */
 	TSharedPtr<SHotUpdateVersionManagementPanel> VersionManagementPanel;
+
+	/** 版本历史变更通知 */
+	static FSimpleMulticastDelegate OnVersionHistoryChanged;
 };

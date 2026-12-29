@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "Widgets/HotUpdatePackagingPanel.h"
+#include "Widgets/HotUpdateMainWindow.h"
 #include "HotUpdateEditor.h"
 #include "HotUpdateEditorSettings.h"
 #include "HotUpdateEditorStyle.h"
@@ -787,6 +788,12 @@ FReply SHotUpdatePackagingPanel::OnBrowseOutputDirectory()
 void SHotUpdatePackagingPanel::OnPackagingComplete(const FHotUpdatePatchPackageResult& Result)
 {
 	HandlePackagingCompleteImpl(Result.bSuccess, Result.PatchUtocPath, Result.PatchSize, Result.ChangedAssetCount, Result.ErrorMessage);
+
+	if (Result.bSuccess)
+	{
+		// 版本已注册，通知所有标签刷新版本历史
+		SHotUpdateMainWindow::NotifyVersionHistoryChanged();
+	}
 }
 
 void SHotUpdatePackagingPanel::OnPackagingProgress(const FHotUpdatePackageProgress& Progress)
@@ -835,6 +842,15 @@ void SHotUpdatePackagingPanel::UpdateProgressBar(float Percent)
 
 void SHotUpdatePackagingPanel::RefreshVersionSelectOptions()
 {
+	// 记录刷新前的选中版本，刷新后若仍存在则保留选择
+	FString PreviousVersionString;
+	FString PreviousManifestPath;
+	if (SelectedVersion.IsValid())
+	{
+		PreviousVersionString = SelectedVersion->VersionString;
+		PreviousManifestPath = SelectedVersion->FileManifestPath;
+	}
+
 	VersionSelectOptions.Empty();
 
 	FHotUpdateVersionManager VersionManager;
@@ -845,22 +861,47 @@ void SHotUpdatePackagingPanel::RefreshVersionSelectOptions()
 		VersionSelectOptions.Add(MakeShareable(new FHotUpdateVersionSelectItem(Version)));
 	}
 
-	if (VersionSelectComboBox.IsValid())
+	SelectedVersion.Reset();
+	if (!PreviousVersionString.IsEmpty())
 	{
-		VersionSelectComboBox->RefreshOptions();
+		const TSharedPtr<FHotUpdateVersionSelectItem>* Found = VersionSelectOptions.FindByPredicate(
+			[&PreviousVersionString, &PreviousManifestPath](const TSharedPtr<FHotUpdateVersionSelectItem>& Item)
+			{
+				return Item.IsValid() && Item->VersionString == PreviousVersionString && Item->FileManifestPath == PreviousManifestPath;
+			});
+		if (Found)
+		{
+			SelectedVersion = *Found;
+		}
 	}
 
-	if (VersionSelectOptions.Num() > 0)
+	if (!SelectedVersion.IsValid() && VersionSelectOptions.Num() > 0)
 	{
 		SelectedVersion = VersionSelectOptions[0];
+	}
+
+	if (SelectedVersion.IsValid())
+	{
 		PackageConfig.BasedOnVersion = SelectedVersion->VersionString;
 		PackageConfig.BaseFileManifestPath = SelectedVersion->FileManifestPath;
 	}
 	else
 	{
-		SelectedVersion.Reset();
 		PackageConfig.BasedOnVersion.Empty();
 		PackageConfig.BaseFileManifestPath.Empty();
+	}
+
+	if (VersionSelectComboBox.IsValid())
+	{
+		VersionSelectComboBox->RefreshOptions();
+		if (SelectedVersion.IsValid())
+		{
+			VersionSelectComboBox->SetSelectedItem(SelectedVersion);
+		}
+		else
+		{
+			VersionSelectComboBox->ClearSelection();
+		}
 	}
 }
 

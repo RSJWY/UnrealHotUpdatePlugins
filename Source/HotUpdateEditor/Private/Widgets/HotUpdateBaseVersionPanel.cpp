@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "Widgets/HotUpdateBaseVersionPanel.h"
+#include "Widgets/HotUpdateMainWindow.h"
 #include "HotUpdateEditorStyle.h"
 #include "HotUpdateNotificationHelper.h"
 #include "HotUpdateBaseVersionBuilder.h"
@@ -443,6 +444,9 @@ void SHotUpdateBaseVersionPanel::OnBuildComplete(const FHotUpdateBaseVersionBuil
 
 		FHotUpdateNotificationHelper::ShowNotification(FText::FromString(FString::Printf(TEXT("基础版本构建成功: %s"), *Result.VersionString)),
 			SNotificationItem::CS_Success);
+
+		// 版本已注册，通知所有标签刷新版本历史
+		SHotUpdateMainWindow::NotifyVersionHistoryChanged();
 	}
 	else
 	{

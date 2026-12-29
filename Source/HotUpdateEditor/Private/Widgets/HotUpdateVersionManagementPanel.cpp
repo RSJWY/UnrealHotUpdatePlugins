@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "Widgets/HotUpdateVersionManagementPanel.h"
+#include "Widgets/HotUpdateMainWindow.h"
 #include "HotUpdateVersionManager.h"
 #include "HotUpdateEditor.h"
 #include "HotUpdateNotificationHelper.h"
@@ -378,8 +379,9 @@ void SHotUpdateVersionManagementPanel::DeleteVersion(TSharedPtr<FHotUpdateVersio
 		// 删除版本文件夹
 		DeleteVersionDirectory(VersionDir, VersionItem->VersionString);
 
-		// 刷新列表
+		// 刷新列表（并同步其他标签的版本下拉框）
 		RefreshVersionList();
+		SHotUpdateMainWindow::NotifyVersionHistoryChanged();
 
 		// 显示成功通知
 		FHotUpdateNotificationHelper::ShowNotification(
