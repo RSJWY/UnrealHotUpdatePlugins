@@ -39,12 +39,15 @@ public:
 	/// 验证 URL 是否有效（协议格式、非空）
 	static bool ValidateUrl(const FString& Url, FString& OutErrorMessage);
 
+	/// 将项目配置或内置默认值写入打包产物的散文件配置。
+	static bool WritePackagedIni(const FString& PackagedProjectDirectory);
+
 	// == 服务器配置 ==
 
 	/// 版本检查 URL（latest.json，返回最新版本号和 manifest 地址）
 	FString ManifestUrl;
 
-	/// 资源下载基础 URL
+	/// 旧发布布局的资源下载根地址。为空时从清单所在目录下载。
 	FString ResourceBaseUrl;
 
 	/// 请求超时时间（秒，最小 1）
@@ -98,7 +101,7 @@ public:
 	bool bAutoEnterTargetMap;
 
 private:
-	UHotUpdateSettings();
+	explicit UHotUpdateSettings(bool bLoadConfig = true);
 	UHotUpdateSettings(const UHotUpdateSettings&) = delete;
 	UHotUpdateSettings& operator=(const UHotUpdateSettings&) = delete;
 

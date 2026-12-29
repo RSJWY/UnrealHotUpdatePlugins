@@ -15,15 +15,17 @@ namespace
 	const TCHAR* SectionBehavior = TEXT("Behavior");
 	const TCHAR* SectionLauncher = TEXT("Launcher");
 
+	constexpr const TCHAR* RuntimeIniRelativePath = TEXT("HotUpdate/HotUpdate.ini");
+
 	FString GetPrimaryIniPath()
 	{
 		// 故意不放在 Config/ 目录下，避免 UAT 把 Config/**/*.ini 自动打进 pak
-		return FPaths::ProjectDir() / TEXT("HotUpdate/HotUpdate.ini");
+		return FPaths::ProjectDir() / RuntimeIniRelativePath;
 	}
 
 	FString GetFallbackIniPath()
 	{
-		return FPaths::ProjectSavedDir() / TEXT("HotUpdate/HotUpdate.ini");
+		return FPaths::ProjectSavedDir() / RuntimeIniRelativePath;
 	}
 
 	/// 仅在目标文件不存在时写入新文件；返回 false 表示写入失败（或目录不可创建）
@@ -45,10 +47,13 @@ namespace
 	}
 }
 
-UHotUpdateSettings::UHotUpdateSettings()
+UHotUpdateSettings::UHotUpdateSettings(bool bLoadConfig)
 {
 	ResetToDefaults();
-	LoadOrCreate();
+	if (bLoadConfig)
+	{
+		LoadOrCreate();
+	}
 }
 
 UHotUpdateSettings* UHotUpdateSettings::Get()
@@ -61,6 +66,26 @@ void UHotUpdateSettings::Reload()
 {
 	ResetToDefaults();
 	LoadOrCreate();
+}
+
+bool UHotUpdateSettings::WritePackagedIni(const FString& PackagedProjectDirectory)
+{
+	IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
+	const FString Destination = PackagedProjectDirectory / RuntimeIniRelativePath;
+	if (PlatformFile.FileExists(*Destination))
+	{
+		return true;
+	}
+
+	const FString Source = GetPrimaryIniPath();
+	if (PlatformFile.FileExists(*Source))
+	{
+		FString ProjectIni;
+		return FFileHelper::LoadFileToString(ProjectIni, *Source) && TryWriteNewIni(Destination, ProjectIni);
+	}
+
+	const UHotUpdateSettings Defaults(false);
+	return TryWriteNewIni(Destination, Defaults.BuildDefaultIniContent());
 }
 
 void UHotUpdateSettings::ResetToDefaults()
@@ -277,8 +302,6 @@ FString UHotUpdateSettings::BuildDefaultIniContent() const
 		TEXT("\n[Server]\n")
 		TEXT("; 联机模式的版本入口，填写 latest.json 的完整 HTTP 或 HTTPS 地址。\n")
 		TEXT("ManifestUrl=\"%s\"\n")
-		TEXT("; 联机模式的补丁下载根地址，程序会拼接版本、平台和文件的相对路径。\n")
-		TEXT("ResourceBaseUrl=\"%s\"\n")
 		TEXT("; 请求版本入口和清单的超时时间，单位为秒，最小 1。\n")
 		TEXT("RequestTimeout=%.1f\n")
 		TEXT("\n[Download]\n")
@@ -302,7 +325,7 @@ FString UHotUpdateSettings::BuildDefaultIniContent() const
 		TEXT("; 拷贝补丁时保留版本、平台和 Paks 的相对目录结构，并使用独立于安装缓存的目录。\n")
 		TEXT("LocalSourceDirectory=\"%s\"\n")
 		TEXT("\n[Behavior]\n")
-		TEXT("; Online 从服务器下载，填写 [Server] 的两个 URL。\n")
+		TEXT("; Online 从服务器下载，填写 [Server] 的 ManifestUrl。\n")
 		TEXT("; Local 从磁盘复制补丁，填写 [Storage] 的 LocalSourceDirectory。\n")
 		TEXT("UpdateMode=%s\n")
 		TEXT("; True 在启动时自动检查更新。设为 False 时，在启动界面点击“检查更新”。\n")
@@ -315,7 +338,6 @@ FString UHotUpdateSettings::BuildDefaultIniContent() const
 		TEXT("; True 在无更新或安装成功后自动进入主地图，False 时手动点击“进入游戏”。\n")
 		TEXT("bAutoEnterTargetMap=%s\n"),
 		*ManifestUrl,
-		*ResourceBaseUrl,
 		RequestTimeout,
 		MaxConcurrentDownloads,
 		MaxRetryCount,

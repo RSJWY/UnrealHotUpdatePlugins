@@ -34,6 +34,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "HotUpdate|Download")
 	virtual void AddContainerDownloadTasks(const TArray<FHotUpdateContainerInfo>& Containers, const FString& BaseUrl, const FString& SaveDir);
 
+	void AddManifestDownloadTasks(const TArray<FHotUpdateContainerInfo>& Containers, const FString& ManifestDirectory,
+		const FString& ManifestVersion, const FString& SaveDir);
+
 	/// 开始下载
 	UFUNCTION(BlueprintCallable, Category = "HotUpdate|Download")
 	virtual void StartDownload();
@@ -94,4 +97,7 @@ protected:
 	/// 更新进度计算（速度和剩余时间）
 	void UpdateProgressCalculation(int64 TotalDownloaded, FHotUpdateProgress& InOutProgress,
 		double& InOutLastProgressUpdateTime, int64& InOutLastDownloadedBytes, float UpdateInterval = 0.5f);
+
+private:
+	void AddContainerFiles(const FHotUpdateContainerInfo& Container, const FString& ContainerDirectory, const FString& SaveDir);
 };

@@ -3,6 +3,7 @@
 #include "Download/HotUpdateDownloaderBase.h"
 #include "Download/HotUpdateHttpDownloader.h"
 #include "HotUpdate.h"
+#include "Core/HotUpdateUrl.h"
 
 #if PLATFORM_ANDROID
 #include "Download/HotUpdateAndroidDownloader.h"
@@ -27,40 +28,45 @@ void UHotUpdateDownloaderBase::AddDownloadTask(const FString& Url, const FString
 
 void UHotUpdateDownloaderBase::AddContainerDownloadTasks(const TArray<FHotUpdateContainerInfo>& Containers, const FString& BaseUrl, const FString& SaveDir)
 {
-	// 共享实现：遍历调用 AddDownloadTask，子类只需重写 AddDownloadTask 即可
-	// BaseUrl 格式: ResourceBaseUrl/（不含版本号和平台）
-	// 容器通过 version 字段指定版本目录，支持链式热更
+	// 显式配置 ResourceBaseUrl 的旧发布目录按 <版本>/<平台> 查找容器。
 	const FString PlatformName = FPlatformProperties::PlatformName();
 	for (const FHotUpdateContainerInfo& Container : Containers)
 	{
-		// 构建容器级 URL: ResourceBaseUrl/Version/Platform/File
-		FString ContainerBaseUrl;
-		if (!Container.Version.IsEmpty() && !BaseUrl.IsEmpty())
-		{
-			ContainerBaseUrl = BaseUrl / Container.Version / PlatformName;
-		}
-		else
-		{
-			ContainerBaseUrl = BaseUrl;
-		}
-
-		// 各容器保存到自己版本目录下（如 1.0.1/Paks/、1.0.2/Paks/）
-		FString ContainerSaveDir = Container.Version.IsEmpty() ? SaveDir : FPaths::GetPath(SaveDir) / Container.Version;
-
-		auto DownloadFile = [&](const FHotUpdateFileInfo& File)
-		{
-			if (File.Path.IsEmpty() || File.Size <= 0) return;
-
-			FString FullUrl = ContainerBaseUrl.IsEmpty() ? Container.CustomDownloadUrl : ContainerBaseUrl / File.Path;
-			FString SavePath = ContainerSaveDir / File.Path;
-			AddDownloadTask(FullUrl, SavePath, File.Size, File.Hash);
-		};
-
-		DownloadFile(Container.UtocFile);
-		DownloadFile(Container.UcasFile);
-		DownloadFile(Container.PakFile);
+		const FString ContainerDirectory = Container.Version.IsEmpty() || BaseUrl.IsEmpty()
+			? BaseUrl : BaseUrl / Container.Version / PlatformName;
+		AddContainerFiles(Container, ContainerDirectory, SaveDir);
 	}
 	UE_LOG(LogHotUpdate, Log, TEXT("Added %d container download tasks"), Containers.Num());
+}
+
+void UHotUpdateDownloaderBase::AddManifestDownloadTasks(const TArray<FHotUpdateContainerInfo>& Containers,
+	const FString& ManifestDirectory, const FString& ManifestVersion, const FString& SaveDir)
+{
+	const FString PlatformName = FPlatformProperties::PlatformName();
+	for (const FHotUpdateContainerInfo& Container : Containers)
+	{
+		const FString ContainerDirectory = HotUpdateUrl::GetContainerDirectory(ManifestDirectory, ManifestVersion,
+			Container.Version, PlatformName);
+		AddContainerFiles(Container, ContainerDirectory, SaveDir);
+	}
+	UE_LOG(LogHotUpdate, Log, TEXT("Added %d container download tasks from manifest"), Containers.Num());
+}
+
+void UHotUpdateDownloaderBase::AddContainerFiles(const FHotUpdateContainerInfo& Container,
+	const FString& ContainerDirectory, const FString& SaveDir)
+{
+	const FString ContainerSaveDir = Container.Version.IsEmpty() ? SaveDir : FPaths::GetPath(SaveDir) / Container.Version;
+	auto DownloadFile = [&](const FHotUpdateFileInfo& File)
+	{
+		if (!File.Path.IsEmpty() && File.Size > 0)
+		{
+			const FString Url = ContainerDirectory.IsEmpty() ? Container.CustomDownloadUrl : ContainerDirectory / File.Path;
+			AddDownloadTask(Url, ContainerSaveDir / File.Path, File.Size, File.Hash);
+		}
+	};
+	DownloadFile(Container.UtocFile);
+	DownloadFile(Container.UcasFile);
+	DownloadFile(Container.PakFile);
 }
 
 void UHotUpdateDownloaderBase::StartDownload()

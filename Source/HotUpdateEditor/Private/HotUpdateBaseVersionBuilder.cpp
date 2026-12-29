@@ -3,6 +3,7 @@
 #include "HotUpdateBaseVersionBuilder.h"
 #include "HotUpdatePackageHelper.h"
 #include "Core/HotUpdateFileUtils.h"
+#include "Core/HotUpdateSettings.h"
 #include "HotUpdateEditor.h"
 #include "HotUpdateVersionManager.h"
 #include "HotUpdatePackagingSettingsHelper.h"
@@ -284,6 +285,21 @@ void FHotUpdateBaseVersionBuilder::ExecuteBuildInternal()
 		bIsBuilding = false;
 		BroadcastBuildResult(MakeErrorResult(TEXT("未找到构建输出文件")));
 		return;
+	}
+
+	if (CurrentConfig.Platform == EHotUpdatePlatform::Windows)
+	{
+		const FString PlatformDir = ResolvePlatformOutputDir();
+		const FString ProjectName = FPaths::GetBaseFilename(FPaths::GetProjectFilePath());
+		const FString PackagedProjectDir = PlatformDir / ProjectName;
+		if (PlatformDir.IsEmpty() || !IPlatformFile::GetPlatformPhysical().DirectoryExists(*PackagedProjectDir)
+			|| !UHotUpdateSettings::WritePackagedIni(PackagedProjectDir))
+		{
+			bIsBuilding = false;
+			BroadcastBuildResult(MakeErrorResult(FString::Printf(TEXT("无法写入首包运行时配置: %s"),
+				*(PackagedProjectDir / TEXT("HotUpdate/HotUpdate.ini")))));
+			return;
+		}
 	}
 
 	// 5. 保存资源 Hash 清单

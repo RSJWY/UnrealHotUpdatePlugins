@@ -6,6 +6,7 @@
 
 1. 在 UE 编辑器的 **HotUpdateEditor** 面板里构建基础版本，例如 `1.0.0`，关闭「最小包」模式。首次接入时，按 [迁移指南](../MIGRATION.md) 配置游戏的热更入口和服务器地址。
 2. 把 `Saved/BaseVersionBuilds/1.0.0/Windows/` 整个目录作为 Windows 首包发布。以 `GameUpdate` 为例，玩家从这个目录运行 `GameUpdate.exe`。如果在工具里指定了其他输出目录，以实际配置为准。
+   热更新工具会在 `Windows/GameUpdate/HotUpdate/HotUpdate.ini` 放入工程配置。工程里没有这个文件时，打包会生成默认配置，发布前可直接编辑包里的文件。
 3. 保留同一版本、同一平台的 `Saved/HotUpdateVersions/1.0.0/Windows/filemanifest.json`。这份文件记录了发版时的资源，后面打补丁要用它做对比。
 
 直接点 UE 的「打包项目」也能生成游戏。要走本文的补丁流程，首发时通过热更工具构建基础版本，让工具同时生成对应的 `filemanifest.json`。
@@ -17,6 +18,28 @@
 3. 启用了联机热更的客户端会从配置的 `latest.json` 找到补丁，下载并挂载所需的 Pak。玩家可以继续用原来的 EXE。C++ 或其他需要替换游戏程序的更新，需要发布新版客户端。
 
 如果玩家装的完整包还是 `1.0.0`，打 `1.0.2` 时可以继续以 `1.0.0` 为基准。这样 `1.0.2` 补丁覆盖相对 `1.0.0` 的资源变化，刚装好 `1.0.0` 的玩家也能直接更新到 `1.0.2`。
+
+### 配置联机发布地址
+
+在客户端的 `HotUpdate/HotUpdate.ini` 中，将 `[Server]` 的 `ManifestUrl` 填为 `latest.json` 的完整 HTTP 或 HTTPS 地址。例如 `http://192.168.3.35/ProjectHotupdate/UnrealHotUpdate/latest.json`。
+
+`latest.json` 可以这样指向 Windows 的当前版本：
+
+```json
+{
+  "platforms": {
+    "Windows": {
+      "manifestUrl": "1.1.1/Windows/manifest.json"
+    }
+  }
+}
+```
+
+`1.1.1/Windows/manifest.json` 和 `/1.1.1/Windows/manifest.json` 都从 `latest.json` 所在目录解析。也可以直接填写完整的 HTTP 或 HTTPS 地址。
+
+将 `manifest.json` 和 `Paks/` 放在同一版本目录。客户端收到清单后，从清单所在目录读取文件。例如 `pakPath` 为 `Paks/Patch_1.1.1_P.pak` 时，下载地址为 `http://192.168.3.35/ProjectHotupdate/UnrealHotUpdate/1.1.1/Windows/Paks/Patch_1.1.1_P.pak`。同一服务器可以保留多个版本，发布时只更新 `latest.json` 中的平台指向。
+
+已有配置中的 `ResourceBaseUrl` 仍可用于旧部署布局。要按清单所在目录下载，从客户端 INI 删除这一项或把值留空。链式补丁引用旧版本容器时，标准的 `<版本>/<平台>/` 发布布局会从对应的旧版本目录下载这些容器。
 
 | 文件 | 用途 |
 | --- | --- |

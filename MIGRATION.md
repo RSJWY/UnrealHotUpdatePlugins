@@ -20,13 +20,13 @@ GameDefaultMap=/HotUpdatePlugin/Maps/Start.Start
 运行时配置统一放在独立的散文件 `HotUpdate/HotUpdate.ini` 中（不走 `DefaultGame.ini` / Project Settings，不会被打入 pak）：
 
 - **路径**：优先为 `FPaths::ProjectDir()/HotUpdate/HotUpdate.ini`（编辑器下为 `<工程根>/HotUpdate/HotUpdate.ini`，Windows 打包后为 `<包根>/<项目名>/HotUpdate/HotUpdate.ini`）。
+- **Windows 首包**：通过热更新工具构建时，产物会包含工程的 `HotUpdate/HotUpdate.ini`。工程里缺少该文件时，构建器会在产物目录生成默认配置。
 - **自动创建与绝不覆写**：首次运行读取配置时，如果主路径和回退路径（`ProjectSavedDir()/HotUpdate/HotUpdate.ini`，用于安装目录无写权限的情况）都不存在该文件，会按内置默认值自动创建一次；此后每次启动**只读不写**，手动删除该文件可在下次启动重新生成默认值。修改后重启游戏生效。
 - 可以先启动一次让插件生成完整 ini，再编辑其中的 `[Server]` 与 `[Launcher]` 节：
 
 ```ini
 [Server]
 ManifestUrl="http://your-server/hotpatch/latest.json"
-ResourceBaseUrl="http://your-server/hotpatch/"
 
 [Behavior]
 ; UpdateMode=Online 走 HTTP 联机更新；UpdateMode=Local 读取 LocalSourceDirectory 手动拷贝的热更资源
@@ -44,6 +44,7 @@ bAutoEnterTargetMap=True
 ```
 
 - `TargetGameMap`：热更完成（无更新或补丁应用成功）后自动打开的正式游戏地图，也可以写短地图名（如 `Lvl_TopDown`）。
+- `ManifestUrl`：联机模式只需配置这个入口地址。清单和补丁放在同一版本目录，发布方式见 [Wiki](Wiki/PackagingAndUpdates.md#配置联机发布地址)。
 - `bAutoEnterTargetMap=True`：自动放行进入主地图；设为 `False` 时停留在启动页，由玩家点击“进入游戏”或上层蓝图接管。
 - 若 `bAutoCheckOnStartup=False`，启动界面会自己发起一次 `CheckForUpdate()`，无需手动触发。
 - 若 `bAutoDownload=False`，检测到更新后界面会出现“下载更新”按钮，点击后调用 `StartDownload()`。

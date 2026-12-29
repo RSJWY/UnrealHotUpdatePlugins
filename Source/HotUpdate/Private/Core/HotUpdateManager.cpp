@@ -4,6 +4,7 @@
 #include "HotUpdate.h"
 #include "Core/HotUpdateSettings.h"
 #include "Core/HotUpdateFileUtils.h"
+#include "Core/HotUpdateUrl.h"
 #include "Core/HotUpdateVersionStorage.h"
 #include "Download/HotUpdateDownloaderBase.h"
 #include "HotUpdatePakManager.h"
@@ -273,7 +274,7 @@ void UHotUpdateManager::CheckForUpdate()
 	}
 	else
 	{
-		UE_LOG(LogHotUpdate, Log, TEXT("CheckForUpdate (Online): ManifestUrl = [%s], ResourceBaseUrl = [%s]"), *Settings->ManifestUrl, *Settings->ResourceBaseUrl);
+		UE_LOG(LogHotUpdate, Log, TEXT("CheckForUpdate (Online): ManifestUrl = [%s]"), *Settings->ManifestUrl);
 	}
 
 	StartFlow();
@@ -321,19 +322,25 @@ bool UHotUpdateManager::StartDownload()
 		return false;
 	}
 
-	SetState(EHotUpdateState::Downloading);
 	const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
-
-	FString SaveDir = Settings->GetLocalPakFullPath() / LatestVersion.ToString();
-
-	// 传入基础 URL（ResourceBaseUrl/），由下载器拼接 Version/Platform/Path
-	FString ResourceBaseUrl = Settings->ResourceBaseUrl;
-	if (!ResourceBaseUrl.EndsWith(TEXT("/")))
+	const FString ManifestDirectory = HotUpdateUrl::GetDirectory(FlowContext.ManifestUrl);
+	if (Settings->ResourceBaseUrl.IsEmpty() && ManifestDirectory.IsEmpty())
 	{
-		ResourceBaseUrl += TEXT("/");
+		FailDownload(EHotUpdateError::InvalidUrl, TEXT("无法从清单地址确定补丁下载目录"));
+		return false;
 	}
 
-	Downloader->AddContainerDownloadTasks(VersionCheckResult.UpdateContainers, ResourceBaseUrl, SaveDir);
+	SetState(EHotUpdateState::Downloading);
+	const FString ManifestVersion = LatestVersion.ToString();
+	const FString SaveDir = Settings->GetLocalPakFullPath() / ManifestVersion;
+	if (Settings->ResourceBaseUrl.IsEmpty())
+	{
+		Downloader->AddManifestDownloadTasks(VersionCheckResult.UpdateContainers, ManifestDirectory, ManifestVersion, SaveDir);
+	}
+	else
+	{
+		Downloader->AddContainerDownloadTasks(VersionCheckResult.UpdateContainers, Settings->ResourceBaseUrl, SaveDir);
+	}
 	Downloader->StartDownload();
 
 	UE_LOG(LogHotUpdate, Log, TEXT("Starting container download for version %s, %d containers"),
@@ -1419,8 +1426,15 @@ void UHotUpdateManager::OnLatestResponse(TSharedPtr<IHttpRequest> Request, TShar
 		return;
 	}
 
-	FlowContext.ManifestUrl = FoundManifestUrl;
-	UE_LOG(LogHotUpdate, Log, TEXT("Flow: Found manifestUrl for %s: %s"), *CurrentPlatform, *FoundManifestUrl);
+	const FString& EffectiveUrl = Response->GetEffectiveURL();
+	const FString& LatestUrl = EffectiveUrl.IsEmpty() ? Request->GetURL() : EffectiveUrl;
+	FlowContext.ManifestUrl = HotUpdateUrl::ResolveManifest(LatestUrl, FoundManifestUrl);
+	if (FlowContext.ManifestUrl.IsEmpty())
+	{
+		FailFlowAndNotify(EHotUpdateError::InvalidUrl, TEXT("Invalid platform manifestUrl"), FlowContext.LatestFlowHandle);
+		return;
+	}
+	UE_LOG(LogHotUpdate, Log, TEXT("Flow: Resolved manifestUrl for %s: %s"), *CurrentPlatform, *FlowContext.ManifestUrl);
 
 	if (FlowContext.LatestFlowHandle.IsValid())
 	{
@@ -1450,8 +1464,7 @@ void UHotUpdateManager::StepFetchManifest(FControlFlowNodeRef FlowHandle)
 	// Step1 存入 ManifestUrl（有 manifestUrl）或 ManifestJsonBody（无 manifestUrl 的向后兼容路径）
 	if (!FlowContext.ManifestUrl.IsEmpty())
 	{
-		FString Url = FlowContext.ManifestUrl;
-		FlowContext.ManifestUrl.Empty();
+		const FString Url = FlowContext.ManifestUrl;
 
 		TSharedRef<IHttpRequest> Request = FHttpModule::Get().CreateRequest();
 		Request->SetURL(Url);
@@ -1491,6 +1504,11 @@ void UHotUpdateManager::OnManifestResponse(TSharedPtr<IHttpRequest> Request, TSh
 		return;
 	}
 
+	const FString& EffectiveUrl = Response->GetEffectiveURL();
+	if (!EffectiveUrl.IsEmpty())
+	{
+		FlowContext.ManifestUrl = EffectiveUrl;
+	}
 	FlowContext.ManifestJsonBody = Response->GetContentAsString();
 
 	if (FlowContext.ManifestFlowHandle.IsValid())
