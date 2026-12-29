@@ -18,6 +18,7 @@
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Styling/CoreStyle.h"
 #include "TimerManager.h"
@@ -359,6 +360,12 @@ void UHotUpdateStartWidget::EnterTargetMap()
 		GetWorld()->GetTimerManager().ClearTimer(EnterTimerHandle);
 	}
 	RemoveFromParent();
+
+	// UIOnly 会让 GameViewport 忽略游戏输入，移除界面和切图都不会恢复它。
+	if (APlayerController* PC = GetOwningPlayer())
+	{
+		PC->SetInputMode(FInputModeGameOnly().SetConsumeCaptureMouseDown(false));
+	}
 
 	UE_LOG(LogHotUpdate, Log, TEXT("HotUpdateStartWidget: opening target game map %s"), *Settings->TargetGameMap);
 	UGameplayStatics::OpenLevel(this, FName(*Settings->TargetGameMap), true);
