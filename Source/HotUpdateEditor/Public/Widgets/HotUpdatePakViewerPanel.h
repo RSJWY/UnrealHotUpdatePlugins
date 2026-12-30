@@ -22,6 +22,7 @@ public:
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
+	~SHotUpdatePakViewerPanel();
 
 	/** 刷新 Pak 文件列表 */
 	void RefreshPakList();
@@ -96,4 +97,7 @@ private:
 
 	/** 当前 Pak 总大小 */
 	int64 CurrentTotalSize;
+
+	/** 保存上次打开的 Pak 路径 */
+	void SaveLastUsedState() const;
 };

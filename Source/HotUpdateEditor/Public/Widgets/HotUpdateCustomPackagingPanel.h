@@ -87,6 +87,17 @@ private:
 	/** 从UI更新打包配置 */
 	void UpdatePackageConfigFromUI();
 
+	/** 读取/保存上次设置的面板字段 */
+	void LoadLastUsedState();
+	void SaveLastUsedState() const;
+	virtual void SavePanelState() override { SaveLastUsedState(); }
+
+	/** 控件初始值（与原默认一致） */
+	int32 PakPriority = 10;
+	FString CustomPakName = TEXT("CustomPatch_10");
+	bool bIncrementalCook = true;
+	bool bSkipBuild = true;
+
 private:
 	/** 打包配置 */
 	FHotUpdatePackageConfig PackageConfig;

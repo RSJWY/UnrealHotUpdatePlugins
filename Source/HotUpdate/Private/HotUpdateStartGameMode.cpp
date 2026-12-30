@@ -36,7 +36,7 @@ void AHotUpdateStartGameMode::StartPlay()
 			if (StartWidget)
 			{
 				StartWidget->AddToViewport(0);
-				UE_LOG(LogHotUpdate, Log, TEXT("HotUpdateStartGameMode: launcher UI created"));
+				HU_LOG(this, Log, TEXT("HotUpdateStartGameMode: launcher UI created"));
 			}
 		}
 	}

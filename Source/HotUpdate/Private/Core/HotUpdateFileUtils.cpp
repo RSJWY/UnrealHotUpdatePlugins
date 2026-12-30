@@ -35,7 +35,7 @@ FString UHotUpdateFileUtils::CalculateFileHash(const FString& FilePath)
 		// 检查读取是否成功
 		if (FileReader->IsError())
 		{
-			UE_LOG(LogHotUpdate, Error, TEXT("Failed to read file for hashing: %s (at offset %lld)"), *FilePath, Offset);
+			HU_LOG(nullptr, Error, TEXT("Failed to read file for hashing: %s (at offset %lld)"), *FilePath, Offset);
 			return TEXT("");
 		}
 
@@ -148,7 +148,7 @@ bool UHotUpdateFileUtils::ParseManifestFromJson(const FString& JsonString, FHotU
 
 	if (!FJsonSerializer::Deserialize(Reader, JsonObject) || !JsonObject.IsValid())
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Failed to parse manifest JSON"));
+		HU_LOG(nullptr, Error, TEXT("Failed to parse manifest JSON"));
 		return false;
 	}
 
@@ -225,7 +225,7 @@ bool UHotUpdateFileUtils::ParseManifestFromJson(const FString& JsonString, FHotU
 						|| !(*FileObject)->TryGetStringField(TEXT("hash"), File.Hash)
 						|| File.Path.IsEmpty() || File.Size <= 0 || File.Hash.IsEmpty())
 					{
-						UE_LOG(LogHotUpdate, Error, TEXT("Invalid additional container file: %s"), *Container.ContainerName);
+						HU_LOG(nullptr, Error, TEXT("Invalid additional container file: %s"), *Container.ContainerName);
 						return false;
 					}
 					Container.AdditionalFiles.Add(MoveTemp(File));
@@ -251,7 +251,7 @@ bool UHotUpdateFileUtils::ParseManifestFromJson(const FString& JsonString, FHotU
 		}
 	}
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Parsed manifest: version %s, %d containers"),
+	HU_LOG(nullptr, Log, TEXT("Parsed manifest: version %s, %d containers"),
 		*OutManifest.VersionInfo.VersionString,
 		OutManifest.Containers.Num());
 

@@ -26,7 +26,7 @@
 
 ## 快速开始
 
-1. 将本仓库放到目标 UE 项目的 `Plugins/HotUpdatePlugin` 目录，确保项目已启用插件依赖的 `ControlFlows`，重新生成项目文件并编译。
+1. 将本仓库放到目标 UE 项目的 `Plugins/HotUpdatePlugin` 目录，确保项目已启用插件依赖的 `ControlFlows` 和 `AdvancedLoggingSystem`（日志系统，插件名为 `AdvancedLoggingSystem`、模块名为 `ALS`），重新生成项目文件并编译。运行时日志通过 ALS 输出，可在游戏内按 `Ctrl+Shift+L` 或执行控制台命令 `alslogs` 打开 Logs Viewer（快捷键可在 Project Settings → Advanced Logging System 中修改或关闭）；控制台执行 `log LogHotUpdate <级别>`（如 `log LogHotUpdate Warning`）仍可控制热更日志级别过滤。
 2. 将游戏默认地图设置为 `/HotUpdatePlugin/Maps/Start.Start`，并将 `/HotUpdatePlugin/Maps/Start` 加入 `MapsToCook`。
 3. 在 `HotUpdate/HotUpdate.ini` 中配置 `ManifestUrl`、`UpdateMode` 和 `TargetGameMap` 等参数。
 4. 接入基础包 staging 脚本后，在编辑器中构建完整首包并发布，后续版本再生成补丁包。

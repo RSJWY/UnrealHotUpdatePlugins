@@ -66,7 +66,7 @@ void UHotUpdateHttpDownloader::Initialize(int32 InMaxConcurrentDownloads)
 		bEnableResume = Settings->bEnableResume;
 	}
 
-	UE_LOG(LogHotUpdate, Log, TEXT("HttpDownloader initialized: MaxConcurrent=%d, MaxRetry=%d"),
+	HU_LOG(this, Log, TEXT("HttpDownloader initialized: MaxConcurrent=%d, MaxRetry=%d"),
 		MaxConcurrentDownloads, MaxRetryCount);
 }
 
@@ -92,19 +92,19 @@ void UHotUpdateHttpDownloader::AddDownloadTask(const FString& Url, const FString
 		Task->BytesWrittenToDisk = Task->ResumeOffset;
 		if (Task->ResumeOffset > 0)
 		{
-			UE_LOG(LogHotUpdate, Log, TEXT("Found partial download, will resume from offset %lld: %s"), Task->ResumeOffset, *SavePath);
+			HU_LOG(this, Log, TEXT("Found partial download, will resume from offset %lld: %s"), Task->ResumeOffset, *SavePath);
 		}
 	}
 
 	PendingTasks.Add(Task);
-	UE_LOG(LogHotUpdate, Verbose, TEXT("Added download task: %s -> %s"), *Url, *SavePath);
+	HU_LOG(this, Verbose, TEXT("Added download task: %s -> %s"), *Url, *SavePath);
 }
 
 void UHotUpdateHttpDownloader::StartDownload()
 {
 	if (bIsDownloading)
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("Download already in progress"));
+		HU_LOG(this, Warning, TEXT("Download already in progress"));
 		return;
 	}
 
@@ -123,7 +123,7 @@ void UHotUpdateHttpDownloader::StartDownload()
 		CurrentProgress.TotalBytes += Task->ExpectedSize;
 	}
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Starting download: %d files, %lld bytes"), CurrentProgress.TotalFiles, CurrentProgress.TotalBytes);
+	HU_LOG(this, Log, TEXT("Starting download: %d files, %lld bytes"), CurrentProgress.TotalFiles, CurrentProgress.TotalBytes);
 
 	ProcessNextTask();
 }
@@ -142,7 +142,7 @@ void UHotUpdateHttpDownloader::PauseDownload()
 		}
 	}
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Download paused"));
+	HU_LOG(this, Log, TEXT("Download paused"));
 }
 
 void UHotUpdateHttpDownloader::ResumeDownload()
@@ -163,7 +163,7 @@ void UHotUpdateHttpDownloader::ResumeDownload()
 
 	Lock.Unlock();
 	ProcessNextTask();
-	UE_LOG(LogHotUpdate, Log, TEXT("Download resumed"));
+	HU_LOG(this, Log, TEXT("Download resumed"));
 }
 
 void UHotUpdateHttpDownloader::CancelDownload(bool bDeleteTempFiles)
@@ -198,11 +198,11 @@ void UHotUpdateHttpDownloader::CancelDownload(bool bDeleteTempFiles)
 		DeleteTempFiles(PendingTasks);
 		DeleteTempFiles(ActiveTasks);
 		DeleteTempFiles(CompletedTasks);
-		UE_LOG(LogHotUpdate, Log, TEXT("Download cancelled, temp files deleted"));
+		HU_LOG(this, Log, TEXT("Download cancelled, temp files deleted"));
 	}
 	else
 	{
-		UE_LOG(LogHotUpdate, Log, TEXT("Download cancelled, temp files preserved for resume"));
+		HU_LOG(this, Log, TEXT("Download cancelled, temp files preserved for resume"));
 	}
 
 	// 清理任务
@@ -241,7 +241,7 @@ void UHotUpdateHttpDownloader::ProcessNextTask()
 		{
 			Request->AppendToHeader(TEXT("Range"), *FString::Printf(TEXT("bytes=%lld-"), Task->ResumeOffset));
 			Task->DownloadedSize = Task->ResumeOffset;
-			UE_LOG(LogHotUpdate, Log, TEXT("Resuming download from byte %lld: %s"), Task->ResumeOffset, *Task->Url);
+			HU_LOG(this, Log, TEXT("Resuming download from byte %lld: %s"), Task->ResumeOffset, *Task->Url);
 		}
 
 		// 流式写入：curl 数据直接写入磁盘文件，不经过 Payload 缓冲区
@@ -252,7 +252,7 @@ void UHotUpdateHttpDownloader::ProcessNextTask()
 
 		if (!Task->FileWriter.IsValid())
 		{
-			UE_LOG(LogHotUpdate, Error, TEXT("Failed to create file writer for: %s"), *Task->TempPath);
+			HU_LOG(this, Error, TEXT("Failed to create file writer for: %s"), *Task->TempPath);
 			Task->FailureReason = TEXT("无法创建下载临时文件");
 			Task->bIsCompleted = true;
 			Task->bSuccess = false;
@@ -290,7 +290,7 @@ void UHotUpdateHttpDownloader::ProcessNextTask()
 
 		ActiveRequests.Add(Request);
 
-		UE_LOG(LogHotUpdate, Verbose, TEXT("Starting download: %s"), *Task->Url);
+		HU_LOG(this, Verbose, TEXT("Starting download: %s"), *Task->Url);
 		Request->ProcessRequest();
 	}
 
@@ -307,7 +307,7 @@ void UHotUpdateHttpDownloader::ProcessNextTask()
 				break;
 			}
 		}
-		UE_LOG(LogHotUpdate, Log, TEXT("Download complete. Success: %s"), ErrorMessage.IsEmpty() ? TEXT("true") : TEXT("false"));
+		HU_LOG(this, Log, TEXT("Download complete. Success: %s"), ErrorMessage.IsEmpty() ? TEXT("true") : TEXT("false"));
 		OnComplete.Broadcast(ErrorMessage.IsEmpty(), ErrorMessage);
 	}
 }
@@ -343,7 +343,7 @@ void UHotUpdateHttpDownloader::HandleRequestComplete(TSharedPtr<IHttpRequest> Re
 	// 辅助 lambda：处理任务失败，返回 true 表示已处理（应 return）
 	auto HandleFailureAndMaybeReturn = [&](const TCHAR* Reason) -> bool
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("HTTP request %s for: %s"), Reason, *Task->Url);
+		HU_LOG(this, Warning, TEXT("HTTP request %s for: %s"), Reason, *Task->Url);
 		Task->FailureReason = Reason;
 		bool bHandled = false;
 		HandleTaskFailure(Task, bHandled);
@@ -415,7 +415,7 @@ bool UHotUpdateHttpDownloader::SaveResponseToFile(TSharedPtr<FDownloadTask> Task
 	// 需要截断旧数据，保留完整新内容
 	if (!bIsPartialContent && Task->ResumeOffset > 0)
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("Server ignored Range header, returned full content: %s"), *Task->Url);
+		HU_LOG(this, Warning, TEXT("Server ignored Range header, returned full content: %s"), *Task->Url);
 
 		TArray<uint8> FullContent;
 		if (FFileHelper::LoadFileToArray(FullContent, *Task->TempPath) && FullContent.Num() > Task->ResumeOffset)
@@ -428,7 +428,7 @@ bool UHotUpdateHttpDownloader::SaveResponseToFile(TSharedPtr<FDownloadTask> Task
 
 			Task->BytesWrittenToDisk = NewContentSize;
 			Task->ResumeOffset = 0;
-			UE_LOG(LogHotUpdate, Log, TEXT("Truncated old data, kept %lld bytes: %s"), NewContentSize, *Task->SavePath);
+			HU_LOG(this, Log, TEXT("Truncated old data, kept %lld bytes: %s"), NewContentSize, *Task->SavePath);
 		}
 	}
 
@@ -437,13 +437,13 @@ bool UHotUpdateHttpDownloader::SaveResponseToFile(TSharedPtr<FDownloadTask> Task
 	const int64 FileSize = IFileManager::Get().FileSize(*Task->TempPath);
 	if (FileSize < ExpectedWritten)
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("File size mismatch: expected %lld, got %lld: %s"),
+		HU_LOG(this, Error, TEXT("File size mismatch: expected %lld, got %lld: %s"),
 			ExpectedWritten, FileSize, *Task->TempPath);
 		return false;
 	}
 
 	OutDataSize = ExpectedWritten;
-	UE_LOG(LogHotUpdate, Verbose, TEXT("Download data verified on disk: %s (%lld bytes)"), *Task->SavePath, OutDataSize);
+	HU_LOG(this, Verbose, TEXT("Download data verified on disk: %s (%lld bytes)"), *Task->SavePath, OutDataSize);
 	return true;
 }
 
@@ -455,14 +455,14 @@ bool UHotUpdateHttpDownloader::VerifyAndFinalizeTask(TSharedPtr<FDownloadTask> T
 		FString ActualHash = UHotUpdateFileUtils::CalculateFileHash(Task->TempPath);
 		if (ActualHash != Task->ExpectedHash)
 		{
-			UE_LOG(LogHotUpdate, Error, TEXT("Hash verification failed for %s (expected: %s, actual: %s)"),
+			HU_LOG(this, Error, TEXT("Hash verification failed for %s (expected: %s, actual: %s)"),
 				*Task->SavePath, *Task->ExpectedHash, *ActualHash);
 			IPlatformFile& PF = FPlatformFileManager::Get().GetPlatformFile();
 			PF.DeleteFile(*Task->TempPath);
 			Task->ErrorType = EHotUpdateError::VerificationFailed;
 			return false;
 		}
-		UE_LOG(LogHotUpdate, Verbose, TEXT("Hash verified: %s"), *Task->SavePath);
+		HU_LOG(this, Verbose, TEXT("Hash verified: %s"), *Task->SavePath);
 	}
 
 	// 重命名临时文件为最终文件
@@ -474,7 +474,7 @@ bool UHotUpdateHttpDownloader::VerifyAndFinalizeTask(TSharedPtr<FDownloadTask> T
 
 	if (!PlatformFile.MoveFile(*Task->SavePath, *Task->TempPath))
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Failed to move temp file to final location: %s"), *Task->SavePath);
+		HU_LOG(this, Error, TEXT("Failed to move temp file to final location: %s"), *Task->SavePath);
 		Task->ErrorType = EHotUpdateError::DownloadFailed;
 		return false;
 	}
@@ -497,7 +497,7 @@ void UHotUpdateHttpDownloader::HandleTaskFailure(TSharedPtr<FDownloadTask> Task,
 
 	if (Task->RetryCount <= MaxRetryCount)
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("Download failed, retrying (%d/%d) after %.1fs: %s"),
+		HU_LOG(this, Warning, TEXT("Download failed, retrying (%d/%d) after %.1fs: %s"),
 			Task->RetryCount, MaxRetryCount, RetryInterval, *Task->Url);
 
 		ActiveTasks.Remove(Task);
@@ -512,7 +512,7 @@ void UHotUpdateHttpDownloader::HandleTaskFailure(TSharedPtr<FDownloadTask> Task,
 		}
 		else
 		{
-			UE_LOG(LogHotUpdate, Error, TEXT("Cannot schedule retry: no World context. Marking as failed: %s"), *Task->Url);
+			HU_LOG(this, Error, TEXT("Cannot schedule retry: no World context. Marking as failed: %s"), *Task->Url);
 			Task->bIsCompleted = true;
 			Task->bSuccess = false;
 			Task->ErrorType = EHotUpdateError::DownloadFailed;
@@ -527,7 +527,7 @@ void UHotUpdateHttpDownloader::HandleTaskFailure(TSharedPtr<FDownloadTask> Task,
 	Task->bSuccess = false;
 	Task->ErrorType = EHotUpdateError::DownloadFailed;
 	bOutHandled = true;
-	UE_LOG(LogHotUpdate, Error, TEXT("Download failed after %d retries: %s"), MaxRetryCount, *Task->Url);
+	HU_LOG(this, Error, TEXT("Download failed after %d retries: %s"), MaxRetryCount, *Task->Url);
 }
 
 void UHotUpdateHttpDownloader::HandleRequestProgress(FHttpRequestPtr Request, uint64 BytesSent, uint64 BytesReceived, TSharedPtr<FDownloadTask> Task)

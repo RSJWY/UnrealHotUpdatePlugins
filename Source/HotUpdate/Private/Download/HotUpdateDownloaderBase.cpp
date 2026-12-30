@@ -17,13 +17,13 @@ UHotUpdateDownloaderBase::UHotUpdateDownloaderBase()
 
 void UHotUpdateDownloaderBase::Initialize(int32 InMaxConcurrentDownloads)
 {
-	UE_LOG(LogHotUpdate, Warning, TEXT("UHotUpdateDownloaderBase::Initialize called on base class. Override in platform-specific subclass."));
+	HU_LOG(this, Warning, TEXT("UHotUpdateDownloaderBase::Initialize called on base class. Override in platform-specific subclass."));
 	OnComplete.Broadcast(false, TEXT("Initialize not implemented"));
 }
 
 void UHotUpdateDownloaderBase::AddDownloadTask(const FString& Url, const FString& SavePath, int64 ExpectedSize, const FString& InExpectedHash)
 {
-	UE_LOG(LogHotUpdate, Warning, TEXT("UHotUpdateDownloaderBase::AddDownloadTask called on base class. Override in platform-specific subclass."));
+	HU_LOG(this, Warning, TEXT("UHotUpdateDownloaderBase::AddDownloadTask called on base class. Override in platform-specific subclass."));
 }
 
 void UHotUpdateDownloaderBase::AddContainerDownloadTasks(const TArray<FHotUpdateContainerInfo>& Containers, const FString& BaseUrl, const FString& SaveDir)
@@ -36,7 +36,7 @@ void UHotUpdateDownloaderBase::AddContainerDownloadTasks(const TArray<FHotUpdate
 			? BaseUrl : BaseUrl / Container.Version / PlatformName;
 		AddContainerFiles(Container, ContainerDirectory, SaveDir);
 	}
-	UE_LOG(LogHotUpdate, Log, TEXT("Added %d container download tasks"), Containers.Num());
+	HU_LOG(this, Log, TEXT("Added %d container download tasks"), Containers.Num());
 }
 
 void UHotUpdateDownloaderBase::AddManifestDownloadTasks(const TArray<FHotUpdateContainerInfo>& Containers,
@@ -49,7 +49,7 @@ void UHotUpdateDownloaderBase::AddManifestDownloadTasks(const TArray<FHotUpdateC
 			Container.Version, PlatformName);
 		AddContainerFiles(Container, ContainerDirectory, SaveDir);
 	}
-	UE_LOG(LogHotUpdate, Log, TEXT("Added %d container download tasks from manifest"), Containers.Num());
+	HU_LOG(this, Log, TEXT("Added %d container download tasks from manifest"), Containers.Num());
 }
 
 void UHotUpdateDownloaderBase::AddContainerFiles(const FHotUpdateContainerInfo& Container,
@@ -75,23 +75,23 @@ void UHotUpdateDownloaderBase::AddContainerFiles(const FHotUpdateContainerInfo& 
 
 void UHotUpdateDownloaderBase::StartDownload()
 {
-	UE_LOG(LogHotUpdate, Warning, TEXT("UHotUpdateDownloaderBase::StartDownload called on base class. Override in platform-specific subclass."));
+	HU_LOG(this, Warning, TEXT("UHotUpdateDownloaderBase::StartDownload called on base class. Override in platform-specific subclass."));
 	OnComplete.Broadcast(false, TEXT("StartDownload not implemented"));
 }
 
 void UHotUpdateDownloaderBase::PauseDownload()
 {
-	UE_LOG(LogHotUpdate, Warning, TEXT("UHotUpdateDownloaderBase::PauseDownload called on base class. Override in platform-specific subclass."));
+	HU_LOG(this, Warning, TEXT("UHotUpdateDownloaderBase::PauseDownload called on base class. Override in platform-specific subclass."));
 }
 
 void UHotUpdateDownloaderBase::ResumeDownload()
 {
-	UE_LOG(LogHotUpdate, Warning, TEXT("UHotUpdateDownloaderBase::ResumeDownload called on base class. Override in platform-specific subclass."));
+	HU_LOG(this, Warning, TEXT("UHotUpdateDownloaderBase::ResumeDownload called on base class. Override in platform-specific subclass."));
 }
 
 void UHotUpdateDownloaderBase::CancelDownload(bool bDeleteTempFiles)
 {
-	UE_LOG(LogHotUpdate, Warning, TEXT("UHotUpdateDownloaderBase::CancelDownload called on base class. Override in platform-specific subclass."));
+	HU_LOG(this, Warning, TEXT("UHotUpdateDownloaderBase::CancelDownload called on base class. Override in platform-specific subclass."));
 }
 
 FHotUpdateProgress UHotUpdateDownloaderBase::GetProgress() const
@@ -140,13 +140,13 @@ void UHotUpdateDownloaderBase::UpdateProgressCalculation(int64 TotalDownloaded, 
 UHotUpdateDownloaderBase* UHotUpdateDownloaderBase::CreateDownloader(UObject* Outer)
 {
 #if PLATFORM_ANDROID
-	UE_LOG(LogHotUpdate, Log, TEXT("Creating Android downloader"));
+	HU_LOG(nullptr, Log, TEXT("Creating Android downloader"));
 	return NewObject<UHotUpdateHttpDownloader>(Outer);
 #elif PLATFORM_IOS
-	UE_LOG(LogHotUpdate, Log, TEXT("Creating iOS downloader"));
+	HU_LOG(nullptr, Log, TEXT("Creating iOS downloader"));
 	return NewObject<UHotUpdateHttpDownloader>(Outer);
 #else
-	UE_LOG(LogHotUpdate, Log, TEXT("Creating HTTP downloader"));
+	HU_LOG(nullptr, Log, TEXT("Creating HTTP downloader"));
 	return NewObject<UHotUpdateHttpDownloader>(Outer);
 #endif
 }

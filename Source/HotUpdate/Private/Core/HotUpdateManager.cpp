@@ -125,7 +125,7 @@ void UHotUpdateManager::Initialize(FSubsystemCollectionBase& Collection)
 
 	if (bInitialized)
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("HotUpdateManager::Initialize called more than once, ignoring"));
+		HU_LOG(this, Warning, TEXT("HotUpdateManager::Initialize called more than once, ignoring"));
 		return;
 	}
 
@@ -142,14 +142,14 @@ void UHotUpdateManager::Initialize(FSubsystemCollectionBase& Collection)
 	RestoreLocalPackages();
 
 	bInitialized = true;
-	UE_LOG(LogHotUpdate, Log, TEXT("HotUpdateManager initialized (mode=%s, local pak dir=%s)"),
+	HU_LOG(this, Log, TEXT("HotUpdateManager initialized (mode=%s, local pak dir=%s)"),
 		ActiveUpdateMode == EHotUpdateMode::Local ? TEXT("Local") : TEXT("Online"),
 		*Settings->GetLocalPakFullPath());
 }
 
 void UHotUpdateManager::Deinitialize()
 {
-	UE_LOG(LogHotUpdate, Log, TEXT("HotUpdateManager deinitializing"));
+	HU_LOG(this, Log, TEXT("HotUpdateManager deinitializing"));
 
 	// 先禁止新请求并停止所有后台工作，再按依赖反序释放子对象
 	bInitialized = false;
@@ -169,7 +169,7 @@ void UHotUpdateManager::Deinitialize()
 	CurrentState = EHotUpdateState::Idle;
 
 	Super::Deinitialize();
-	UE_LOG(LogHotUpdate, Log, TEXT("HotUpdateManager deinitialized"));
+	HU_LOG(this, Log, TEXT("HotUpdateManager deinitialized"));
 }
 
 bool UHotUpdateManager::InitializeSettings()
@@ -177,7 +177,7 @@ bool UHotUpdateManager::InitializeSettings()
 	UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
 	if (!Settings)
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("HotUpdateManager: UHotUpdateSettings not found, plugin will not function"));
+		HU_LOG(this, Error, TEXT("HotUpdateManager: UHotUpdateSettings not found, plugin will not function"));
 		return false;
 	}
 
@@ -204,7 +204,7 @@ void UHotUpdateManager::InitializeDownloader(const UHotUpdateSettings& Settings)
 	Downloader = UHotUpdateDownloaderBase::CreateDownloader(this);
 	if (!Downloader)
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("HotUpdateManager: failed to create downloader"));
+		HU_LOG(this, Error, TEXT("HotUpdateManager: failed to create downloader"));
 		return;
 	}
 
@@ -356,7 +356,7 @@ void UHotUpdateManager::CheckForUpdate()
 		|| CurrentState == EHotUpdateState::Installing) return;
 	if (!bInitialized)
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("CheckForUpdate ignored: HotUpdateManager is not initialized"));
+		HU_LOG(this, Warning, TEXT("CheckForUpdate ignored: HotUpdateManager is not initialized"));
 		return;
 	}
 
@@ -366,16 +366,16 @@ void UHotUpdateManager::CheckForUpdate()
 	const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
 	if (!Settings)
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("CheckForUpdate: Settings not available"));
+		HU_LOG(this, Error, TEXT("CheckForUpdate: Settings not available"));
 		return;
 	}
 	if (ActiveUpdateMode == EHotUpdateMode::Local)
 	{
-		UE_LOG(LogHotUpdate, Log, TEXT("CheckForUpdate (Local): LocalSource = [%s]"), *Settings->GetLocalSourceFullPath());
+		HU_LOG(this, Log, TEXT("CheckForUpdate (Local): LocalSource = [%s]"), *Settings->GetLocalSourceFullPath());
 	}
 	else
 	{
-		UE_LOG(LogHotUpdate, Log, TEXT("CheckForUpdate (Online): ManifestUrl = [%s]"), *Settings->ManifestUrl);
+		HU_LOG(this, Log, TEXT("CheckForUpdate (Online): ManifestUrl = [%s]"), *Settings->ManifestUrl);
 	}
 
 	StartFlow();
@@ -388,26 +388,26 @@ void UHotUpdateManager::SetUpdateMode(EHotUpdateMode NewMode)
 		|| CurrentState == EHotUpdateState::UpdateAvailable || CurrentState == EHotUpdateState::Downloaded
 		|| CurrentState == EHotUpdateState::Installing)
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("Cannot change update mode while hot update is in progress (state %d)"), (int32)CurrentState);
+		HU_LOG(this, Warning, TEXT("Cannot change update mode while hot update is in progress (state %d)"), (int32)CurrentState);
 		return;
 	}
 
 	ActiveUpdateMode = NewMode;
-	UE_LOG(LogHotUpdate, Log, TEXT("Update mode changed to %s"), NewMode == EHotUpdateMode::Local ? TEXT("Local") : TEXT("Online"));
+	HU_LOG(this, Log, TEXT("Update mode changed to %s"), NewMode == EHotUpdateMode::Local ? TEXT("Local") : TEXT("Online"));
 }
 
 bool UHotUpdateManager::StartDownload()
 {
 	if (CurrentState != EHotUpdateState::UpdateAvailable && CurrentState != EHotUpdateState::Downloaded)
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("Cannot start download in current state: %d"), (int32)CurrentState);
+		HU_LOG(this, Warning, TEXT("Cannot start download in current state: %d"), (int32)CurrentState);
 		return false;
 	}
 
 	if (VersionCheckResult.UpdateContainers.Num() == 0)
 	{
 		// 版本号有更新但容器无变化（例如仅清单变化）：无需下载，直接进入安装阶段
-		UE_LOG(LogHotUpdate, Log, TEXT("No changed containers, skipping straight to install"));
+		HU_LOG(this, Log, TEXT("No changed containers, skipping straight to install"));
 		HandleDownloadComplete(true, TEXT(""));
 		return true;
 	}
@@ -419,7 +419,7 @@ bool UHotUpdateManager::StartDownload()
 
 	if (!Downloader)
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Downloader not initialized"));
+		HU_LOG(this, Error, TEXT("Downloader not initialized"));
 		FailDownload(EHotUpdateError::DownloadFailed, TEXT("下载服务未初始化"));
 		return false;
 	}
@@ -445,7 +445,7 @@ bool UHotUpdateManager::StartDownload()
 	}
 	Downloader->StartDownload();
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Starting container download for version %s, %d containers"),
+	HU_LOG(this, Log, TEXT("Starting container download for version %s, %d containers"),
 		*LatestVersion.ToString(), VersionCheckResult.UpdateContainers.Num());
 	return true;
 }
@@ -454,14 +454,14 @@ void UHotUpdateManager::PauseDownload()
 {
 	if (ActiveUpdateMode == EHotUpdateMode::Local)
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("PauseDownload is not supported for local file copy"));
+		HU_LOG(this, Warning, TEXT("PauseDownload is not supported for local file copy"));
 		return;
 	}
 	if (Downloader && CurrentState == EHotUpdateState::Downloading)
 	{
 		Downloader->PauseDownload();
 		SetState(EHotUpdateState::Paused);
-		UE_LOG(LogHotUpdate, Log, TEXT("Download paused"));
+		HU_LOG(this, Log, TEXT("Download paused"));
 	}
 }
 
@@ -471,7 +471,7 @@ void UHotUpdateManager::ResumeDownload()
 	{
 		Downloader->ResumeDownload();
 		SetState(EHotUpdateState::Downloading);
-		UE_LOG(LogHotUpdate, Log, TEXT("Download resumed"));
+		HU_LOG(this, Log, TEXT("Download resumed"));
 	}
 }
 
@@ -496,7 +496,7 @@ void UHotUpdateManager::CancelDownload()
 		Downloader->CancelDownload();
 	}
 	SetState(EHotUpdateState::Idle);
-	UE_LOG(LogHotUpdate, Log, TEXT("Download cancelled"));
+	HU_LOG(this, Log, TEXT("Download cancelled"));
 
 	// 取消 Flow
 	if (FlowContext.Flow.IsValid() && FlowContext.Flow->IsRunning())
@@ -615,7 +615,7 @@ void UHotUpdateManager::SetState(EHotUpdateState NewState)
 	{
 		EHotUpdateState OldState = CurrentState;
 		CurrentState = NewState;
-		UE_LOG(LogHotUpdate, Log, TEXT("State changed: %d -> %d"), (int32)OldState, (int32)NewState);
+		HU_LOG(this, Log, TEXT("State changed: %d -> %d"), (int32)OldState, (int32)NewState);
 		switch (NewState)
 		{
 		case EHotUpdateState::Idle: ReportFallback(TEXT("")); break;
@@ -885,7 +885,7 @@ bool UHotUpdateManager::ResolveLocalManifest(
 		}
 	}
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Resolved local manifest dir: %s, local source root: %s"), *OutLocalManifestDir, *OutLocalSourceRoot);
+	HU_LOG(this, Log, TEXT("Resolved local manifest dir: %s, local source root: %s"), *OutLocalManifestDir, *OutLocalSourceRoot);
 	return true;
 }
 
@@ -903,7 +903,7 @@ bool UHotUpdateManager::StartLocalCopy()
 
 	auto FailBeforeCopy = [this](const FString& Message) -> bool
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Local copy preflight failed: %s"), *Message);
+		HU_LOG(this, Error, TEXT("Local copy preflight failed: %s"), *Message);
 		FailDownload(EHotUpdateError::LocalSourceError, Message);
 		return false;
 	};
@@ -1008,7 +1008,7 @@ bool UHotUpdateManager::StartLocalCopy()
 	SetState(EHotUpdateState::Downloading);
 	OnDownloadProgress.Broadcast(DownloadProgress);
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Starting local file copy: %d files, %lld bytes into %s"), TotalFiles, TotalBytes, *BaseSaveDir);
+	HU_LOG(this, Log, TEXT("Starting local file copy: %d files, %lld bytes into %s"), TotalFiles, TotalBytes, *BaseSaveDir);
 
 	TWeakObjectPtr<UHotUpdateManager> WeakThis(this);
 	Async(EAsyncExecution::ThreadPool, [WeakThis, CancelFlag, Tasks = MoveTemp(Tasks), TotalBytes, TotalFiles, StartSeconds]() mutable
@@ -1154,12 +1154,12 @@ void UHotUpdateManager::HandleDownloadComplete(bool bSuccess, const FString& Err
 
 	if (!bSuccess)
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Download failed: %s"), *ErrorMessage);
+		HU_LOG(this, Error, TEXT("Download failed: %s"), *ErrorMessage);
 		FailDownload(EHotUpdateError::DownloadFailed, ErrorMessage);
 		return;
 	}
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Download completed successfully"));
+	HU_LOG(this, Log, TEXT("Download completed successfully"));
 	TSharedPtr<FControlFlowNode> DownloadStep = MoveTemp(FlowContext.DownloadFlowHandle);
 	SetState(EHotUpdateState::Downloaded);
 	OnDownloadComplete.Broadcast(true);
@@ -1248,7 +1248,7 @@ void UHotUpdateManager::CalculateIncrementalDownload(
 			int64 ContainerSize = ServerContainer.GetTotalSize();
 			OutResult.IncrementalDownloadSize += ContainerSize;
 
-			UE_LOG(LogHotUpdate, Log, TEXT("Need download container: %s (reason: %s, size: %.2f MB)"),
+			HU_LOG(this, Log, TEXT("Need download container: %s (reason: %s, size: %.2f MB)"),
 				*ServerContainer.ContainerName, *Reason,
 				ContainerSize / (1024.0 * 1024.0));
 		}
@@ -1256,7 +1256,7 @@ void UHotUpdateManager::CalculateIncrementalDownload(
 		{
 			OutResult.SkippedContainerCount++;
 			OutResult.SkippedTotalSize += ServerContainer.GetTotalSize();
-			UE_LOG(LogHotUpdate, Verbose, TEXT("Skipped container: %s (unchanged)"),
+			HU_LOG(this, Verbose, TEXT("Skipped container: %s (unchanged)"),
 				*ServerContainer.ContainerName);
 		}
 	}
@@ -1272,15 +1272,15 @@ void UHotUpdateManager::CalculateIncrementalDownload(
 		if (!ServerContainerNames.Contains(LocalContainer.ContainerName))
 		{
 			OutResult.DeletedContainerCount++;
-			UE_LOG(LogHotUpdate, Verbose, TEXT("Deleted container: %s"),
+			HU_LOG(this, Verbose, TEXT("Deleted container: %s"),
 				*LocalContainer.ContainerName);
 		}
 	}
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Incremental analysis complete: %d added, %d modified, %d deleted, %d skipped"),
+	HU_LOG(this, Log, TEXT("Incremental analysis complete: %d added, %d modified, %d deleted, %d skipped"),
 		OutResult.AddedContainerCount, OutResult.ModifiedContainerCount, OutResult.DeletedContainerCount, OutResult.SkippedContainerCount);
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Required containers: %d, total download size: %.2f MB"),
+	HU_LOG(this, Log, TEXT("Required containers: %d, total download size: %.2f MB"),
 		OutResult.UpdateContainers.Num(), OutResult.IncrementalDownloadSize / (1024.0 * 1024.0));
 }
 
@@ -1299,7 +1299,7 @@ void UHotUpdateManager::StartFlow()
 	// 取消正在运行的旧 Flow
 	if (FlowContext.Flow.IsValid() && FlowContext.Flow->IsRunning())
 	{
-		UE_LOG(LogHotUpdate, Log, TEXT("Flow: Cancelling previous flow"));
+		HU_LOG(this, Log, TEXT("Flow: Cancelling previous flow"));
 		FlowContext.Flow->CancelFlow();
 	}
 
@@ -1352,7 +1352,7 @@ void UHotUpdateManager::StepFetchLatest(FControlFlowNodeRef FlowHandle)
 			return;
 		}
 
-		UE_LOG(LogHotUpdate, Log, TEXT("Flow: Loaded local manifest, skipping remote latest/manifest fetch"));
+		HU_LOG(this, Log, TEXT("Flow: Loaded local manifest, skipping remote latest/manifest fetch"));
 		if (FlowContext.LatestFlowHandle.IsValid())
 		{
 			FlowContext.LatestFlowHandle->ContinueFlow();
@@ -1370,7 +1370,7 @@ void UHotUpdateManager::StepFetchLatest(FControlFlowNodeRef FlowHandle)
 
 	if (Settings->ManifestUrl.IsEmpty())
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("Flow: ManifestUrl is empty"));
+		HU_LOG(this, Warning, TEXT("Flow: ManifestUrl is empty"));
 		FailFlowAndNotify(EHotUpdateError::EmptyUrl, TEXT("Manifest URL is empty"), FlowHandle);
 		return;
 	}
@@ -1378,7 +1378,7 @@ void UHotUpdateManager::StepFetchLatest(FControlFlowNodeRef FlowHandle)
 	FString UrlError;
 	if (!UHotUpdateSettings::ValidateUrl(Settings->ManifestUrl, UrlError))
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Flow: URL validation failed: %s"), *UrlError);
+		HU_LOG(this, Error, TEXT("Flow: URL validation failed: %s"), *UrlError);
 		FailFlowAndNotify(EHotUpdateError::InvalidUrl, UrlError, FlowHandle);
 		return;
 	}
@@ -1392,7 +1392,7 @@ void UHotUpdateManager::StepFetchLatest(FControlFlowNodeRef FlowHandle)
 	Request->OnProcessRequestComplete().BindUObject(this, &UHotUpdateManager::OnLatestResponse);
 	Request->ProcessRequest();
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Flow: Fetching latest version from %s"), *Settings->ManifestUrl);
+	HU_LOG(this, Log, TEXT("Flow: Fetching latest version from %s"), *Settings->ManifestUrl);
 }
 
 void UHotUpdateManager::OnLatestResponse(TSharedPtr<IHttpRequest> Request, TSharedPtr<IHttpResponse> Response, bool bSuccess)
@@ -1401,7 +1401,7 @@ void UHotUpdateManager::OnLatestResponse(TSharedPtr<IHttpRequest> Request, TShar
 	const FString RequestError = GetVersionRequestError(Request, Response, bSuccess);
 	if (!RequestError.IsEmpty())
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Flow: Latest version fetch failed: %s"), *RequestError);
+		HU_LOG(this, Error, TEXT("Flow: Latest version fetch failed: %s"), *RequestError);
 		FailFlowAndNotify(EHotUpdateError::NetworkError, TEXT("版本入口请求失败：") + RequestError, FlowContext.LatestFlowHandle);
 		return;
 	}
@@ -1413,7 +1413,7 @@ void UHotUpdateManager::OnLatestResponse(TSharedPtr<IHttpRequest> Request, TShar
 	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(FlowContext.LatestJsonResponse);
 	if (!FJsonSerializer::Deserialize(Reader, JsonObject) || !JsonObject.IsValid())
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Flow: Failed to parse latest version response"));
+		HU_LOG(this, Error, TEXT("Flow: Failed to parse latest version response"));
 		FailFlowAndNotify(EHotUpdateError::ParseError, TEXT("Invalid latest version format"), FlowContext.LatestFlowHandle);
 		return;
 	}
@@ -1423,7 +1423,7 @@ void UHotUpdateManager::OnLatestResponse(TSharedPtr<IHttpRequest> Request, TShar
 	const TSharedPtr<FJsonObject>* PlatformsObj = nullptr;
 	if (!JsonObject->TryGetObjectField(TEXT("platforms"), PlatformsObj) || !PlatformsObj)
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Flow: latest.json missing 'platforms' field"));
+		HU_LOG(this, Error, TEXT("Flow: latest.json missing 'platforms' field"));
 		FailFlowAndNotify(EHotUpdateError::ParseError, TEXT("latest.json missing 'platforms' field"), FlowContext.LatestFlowHandle);
 		return;
 	}
@@ -1431,7 +1431,7 @@ void UHotUpdateManager::OnLatestResponse(TSharedPtr<IHttpRequest> Request, TShar
 	const TSharedPtr<FJsonObject>* PlatformObj = nullptr;
 	if (!(*PlatformsObj)->TryGetObjectField(CurrentPlatform, PlatformObj) || !PlatformObj)
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Flow: Platform '%s' not found in latest.json"), *CurrentPlatform);
+		HU_LOG(this, Error, TEXT("Flow: Platform '%s' not found in latest.json"), *CurrentPlatform);
 		FailFlowAndNotify(EHotUpdateError::ParseError, FString::Printf(TEXT("Platform '%s' not supported"), *CurrentPlatform), FlowContext.LatestFlowHandle);
 		return;
 	}
@@ -1439,7 +1439,7 @@ void UHotUpdateManager::OnLatestResponse(TSharedPtr<IHttpRequest> Request, TShar
 	FString FoundManifestUrl;
 	if (!(*PlatformObj)->TryGetStringField(TEXT("manifestUrl"), FoundManifestUrl) || FoundManifestUrl.IsEmpty())
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Flow: Platform '%s' missing 'manifestUrl'"), *CurrentPlatform);
+		HU_LOG(this, Error, TEXT("Flow: Platform '%s' missing 'manifestUrl'"), *CurrentPlatform);
 		FailFlowAndNotify(EHotUpdateError::ParseError, TEXT("Platform manifestUrl is empty"), FlowContext.LatestFlowHandle);
 		return;
 	}
@@ -1452,7 +1452,7 @@ void UHotUpdateManager::OnLatestResponse(TSharedPtr<IHttpRequest> Request, TShar
 		FailFlowAndNotify(EHotUpdateError::InvalidUrl, TEXT("Invalid platform manifestUrl"), FlowContext.LatestFlowHandle);
 		return;
 	}
-	UE_LOG(LogHotUpdate, Log, TEXT("Flow: Resolved manifestUrl for %s: %s"), *CurrentPlatform, *FlowContext.ManifestUrl);
+	HU_LOG(this, Log, TEXT("Flow: Resolved manifestUrl for %s: %s"), *CurrentPlatform, *FlowContext.ManifestUrl);
 
 	if (FlowContext.LatestFlowHandle.IsValid())
 	{
@@ -1494,12 +1494,12 @@ void UHotUpdateManager::StepFetchManifest(FControlFlowNodeRef FlowHandle)
 		Request->OnProcessRequestComplete().BindUObject(this, &UHotUpdateManager::OnManifestResponse);
 		Request->ProcessRequest();
 
-		UE_LOG(LogHotUpdate, Log, TEXT("Flow: Fetching manifest from %s"), *Url);
+		HU_LOG(this, Log, TEXT("Flow: Fetching manifest from %s"), *Url);
 		return;
 	}
 
 	// 已经是完整的 manifest JSON，直接继续
-	UE_LOG(LogHotUpdate, Log, TEXT("Flow: Manifest already available, continuing"));
+	HU_LOG(this, Log, TEXT("Flow: Manifest already available, continuing"));
 	if (FlowContext.ManifestFlowHandle.IsValid())
 	{
 		FlowContext.ManifestFlowHandle->ContinueFlow();
@@ -1512,7 +1512,7 @@ void UHotUpdateManager::OnManifestResponse(TSharedPtr<IHttpRequest> Request, TSh
 	const FString RequestError = GetVersionRequestError(Request, Response, bSuccess);
 	if (!RequestError.IsEmpty())
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Flow: Manifest fetch failed: %s"), *RequestError);
+		HU_LOG(this, Error, TEXT("Flow: Manifest fetch failed: %s"), *RequestError);
 		FailFlowAndNotify(EHotUpdateError::NetworkError, TEXT("补丁清单请求失败：") + RequestError, FlowContext.ManifestFlowHandle);
 		return;
 	}
@@ -1520,7 +1520,7 @@ void UHotUpdateManager::OnManifestResponse(TSharedPtr<IHttpRequest> Request, TSh
 	int32 ResponseCode = Response->GetResponseCode();
 	if (ResponseCode < 200 || ResponseCode >= 300)
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Flow: Manifest fetch returned HTTP %d"), ResponseCode);
+		HU_LOG(this, Error, TEXT("Flow: Manifest fetch returned HTTP %d"), ResponseCode);
 		FailFlowAndNotify(EHotUpdateError::NetworkError, FString::Printf(TEXT("Manifest request failed with HTTP %d"), ResponseCode), FlowContext.ManifestFlowHandle);
 		return;
 	}
@@ -1676,7 +1676,7 @@ void UHotUpdateManager::StepDownload(FControlFlowNodeRef FlowHandle)
 {
 	if (!FlowContext.bVersionCheckHasUpdate)
 	{
-		UE_LOG(LogHotUpdate, Log, TEXT("Flow: No update, skipping download"));
+		HU_LOG(this, Log, TEXT("Flow: No update, skipping download"));
 		FlowHandle->ContinueFlow();
 		return;
 	}
@@ -1684,7 +1684,7 @@ void UHotUpdateManager::StepDownload(FControlFlowNodeRef FlowHandle)
 	// 如果下载已完成，直接跳过
 	if (GetCurrentState() == EHotUpdateState::Downloaded || GetCurrentState() == EHotUpdateState::Installing || GetCurrentState() == EHotUpdateState::Success)
 	{
-		UE_LOG(LogHotUpdate, Log, TEXT("Flow: Download already complete, skipping"));
+		HU_LOG(this, Log, TEXT("Flow: Download already complete, skipping"));
 		FlowHandle->ContinueFlow();
 		return;
 	}
@@ -1695,7 +1695,7 @@ void UHotUpdateManager::StepDownload(FControlFlowNodeRef FlowHandle)
 	const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
 	if (!Settings || !Settings->bAutoDownload)
 	{
-		UE_LOG(LogHotUpdate, Log, TEXT("Flow: Waiting for user to start update"));
+		HU_LOG(this, Log, TEXT("Flow: Waiting for user to start update"));
 		return;
 	}
 
@@ -1713,7 +1713,7 @@ void UHotUpdateManager::StepApply(FControlFlowNodeRef FlowHandle)
 {
 	if (!FlowContext.bVersionCheckHasUpdate)
 	{
-		UE_LOG(LogHotUpdate, Log, TEXT("Flow: No update available, skipping apply"));
+		HU_LOG(this, Log, TEXT("Flow: No update available, skipping apply"));
 		FlowHandle->ContinueFlow();
 		return;
 	}
@@ -1731,12 +1731,12 @@ void UHotUpdateManager::StepApply(FControlFlowNodeRef FlowHandle)
 // ============================================================
 void UHotUpdateManager::OnFlowComplete()
 {
-	UE_LOG(LogHotUpdate, Log, TEXT("Flow: Flow completed"));
+	HU_LOG(this, Log, TEXT("Flow: Flow completed"));
 }
 
 void UHotUpdateManager::OnFlowCancel()
 {
-	UE_LOG(LogHotUpdate, Log, TEXT("Flow: Flow cancelled"));
+	HU_LOG(this, Log, TEXT("Flow: Flow cancelled"));
 	if (CurrentState != EHotUpdateState::Failed)
 	{
 		SetState(EHotUpdateState::Idle);
@@ -1821,7 +1821,7 @@ void UHotUpdateManager::ReadBasePackage()
 		BaseVersion.Platform = FPlatformProperties::PlatformName();
 		bBaseIdentityValid = BaseVersion.bIsValid;
 		bMinimalPackage = false;
-		UE_LOG(LogHotUpdate, Log, TEXT("PIE/development: no embedded identity; using project version and editor resources"));
+		HU_LOG(this, Log, TEXT("PIE/development: no embedded identity; using project version and editor resources"));
 	}
 #endif
 	CurrentVersion = BaseVersion;
@@ -1838,7 +1838,7 @@ bool UHotUpdateManager::CanEnterGame() const
 void UHotUpdateManager::SetStage(EHotUpdateStage Stage, const FString& Message, int64 Completed, int64 Total, bool bBusy)
 {
 	if (StageSnapshot.Stage != Stage || StageSnapshot.Message != Message)
-		UE_LOG(LogHotUpdate, Log, TEXT("Stage=%s Ready=%s Base=%s Current=%s: %s"),
+		HU_LOG(this, Log, TEXT("Stage=%s Ready=%s Base=%s Current=%s: %s"),
 			*StaticEnum<EHotUpdateStage>()->GetNameStringByValue(static_cast<int64>(Stage)),
 			CanEnterGame() ? TEXT("true") : TEXT("false"), *BaseVersion.ToString(), *CurrentVersion.ToString(), *Message);
 	StageSnapshot.Stage = Stage;

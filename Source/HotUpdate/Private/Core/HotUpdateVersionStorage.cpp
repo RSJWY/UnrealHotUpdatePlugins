@@ -28,7 +28,7 @@ bool FHotUpdateVersionStorage::LoadLocalVersion(FHotUpdateVersionInfo& OutVersio
 
 	if (!IFileManager::Get().FileExists(*VersionFilePath))
 	{
-		UE_LOG(LogHotUpdate, Log, TEXT("Version file not found: %s"), *VersionFilePath);
+		HU_LOG(nullptr, Log, TEXT("Version file not found: %s"), *VersionFilePath);
 		OutVersion = FHotUpdateVersionInfo();
 		return false;
 	}
@@ -36,7 +36,7 @@ bool FHotUpdateVersionStorage::LoadLocalVersion(FHotUpdateVersionInfo& OutVersio
 	FString JsonString;
 	if (!FFileHelper::LoadFileToString(JsonString, *VersionFilePath))
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("Failed to read version file: %s"), *VersionFilePath);
+		HU_LOG(nullptr, Warning, TEXT("Failed to read version file: %s"), *VersionFilePath);
 		return false;
 	}
 
@@ -46,7 +46,7 @@ bool FHotUpdateVersionStorage::LoadLocalVersion(FHotUpdateVersionInfo& OutVersio
 
 	if (!FJsonSerializer::Deserialize(Reader, JsonObject) || !JsonObject.IsValid())
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("Failed to parse version file JSON"));
+		HU_LOG(nullptr, Warning, TEXT("Failed to parse version file JSON"));
 		return false;
 	}
 
@@ -60,7 +60,7 @@ bool FHotUpdateVersionStorage::LoadLocalVersion(FHotUpdateVersionInfo& OutVersio
 	JsonObject->TryGetNumberField(TEXT("timestamp"), OutVersion.Timestamp);
 	OutVersion.bIsValid = true;
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Loaded local version: %s"), *OutVersion.ToString());
+	HU_LOG(nullptr, Log, TEXT("Loaded local version: %s"), *OutVersion.ToString());
 	return true;
 }
 
@@ -90,7 +90,7 @@ bool FHotUpdateVersionStorage::SaveLocalVersion(const FHotUpdateVersionInfo& Ver
 	// 先写入临时文件
 	if (!FFileHelper::SaveStringToFile(JsonString, *TempFilePath))
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Failed to save temp version file: %s"), *TempFilePath);
+		HU_LOG(nullptr, Error, TEXT("Failed to save temp version file: %s"), *TempFilePath);
 		return false;
 	}
 
@@ -102,12 +102,12 @@ bool FHotUpdateVersionStorage::SaveLocalVersion(const FHotUpdateVersionInfo& Ver
 	}
 	if (!PlatformFile.MoveFile(*VersionFilePath, *TempFilePath))
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Failed to rename temp file to: %s"), *VersionFilePath);
+		HU_LOG(nullptr, Error, TEXT("Failed to rename temp file to: %s"), *VersionFilePath);
 		PlatformFile.DeleteFile(*TempFilePath);
 		return false;
 	}
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Saved local version: %s"), *Version.ToString());
+	HU_LOG(nullptr, Log, TEXT("Saved local version: %s"), *Version.ToString());
 	return true;
 }
 
@@ -119,24 +119,24 @@ bool FHotUpdateVersionStorage::LoadLocalManifest(FHotUpdateManifest& OutManifest
 
 	if (!IFileManager::Get().FileExists(*ManifestPath))
 	{
-		UE_LOG(LogHotUpdate, Verbose, TEXT("Local manifest not found: %s"), *ManifestPath);
+		HU_LOG(nullptr, Verbose, TEXT("Local manifest not found: %s"), *ManifestPath);
 		return false;
 	}
 
 	FString JsonString;
 	if (!FFileHelper::LoadFileToString(JsonString, *ManifestPath))
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("Failed to read local manifest: %s"), *ManifestPath);
+		HU_LOG(nullptr, Warning, TEXT("Failed to read local manifest: %s"), *ManifestPath);
 		return false;
 	}
 
 	if (!UHotUpdateFileUtils::ParseManifestFromJson(JsonString, OutManifest))
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("Failed to parse local manifest"));
+		HU_LOG(nullptr, Warning, TEXT("Failed to parse local manifest"));
 		return false;
 	}
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Loaded local manifest: version %s, %d containers"),
+	HU_LOG(nullptr, Log, TEXT("Loaded local manifest: version %s, %d containers"),
 		*OutManifest.VersionInfo.ToString(), OutManifest.Containers.Num());
 	return true;
 }
@@ -149,7 +149,7 @@ bool FHotUpdateVersionStorage::SaveLocalManifest(const FHotUpdateManifest& Manif
 	// 先写入临时文件
 	if (!UHotUpdateFileUtils::SaveManifestToFile(TempFilePath, Manifest))
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Failed to save temp manifest: %s"), *TempFilePath);
+		HU_LOG(nullptr, Error, TEXT("Failed to save temp manifest: %s"), *TempFilePath);
 		return false;
 	}
 
@@ -161,12 +161,12 @@ bool FHotUpdateVersionStorage::SaveLocalManifest(const FHotUpdateManifest& Manif
 	}
 	if (!PlatformFile.MoveFile(*ManifestPath, *TempFilePath))
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Failed to rename temp manifest to: %s"), *ManifestPath);
+		HU_LOG(nullptr, Error, TEXT("Failed to rename temp manifest to: %s"), *ManifestPath);
 		PlatformFile.DeleteFile(*TempFilePath);
 		return false;
 	}
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Saved local manifest: %s"), *ManifestPath);
+	HU_LOG(nullptr, Log, TEXT("Saved local manifest: %s"), *ManifestPath);
 	return true;
 }
 TArray<FString> FHotUpdateVersionStorage::GetInstallationRecords() const

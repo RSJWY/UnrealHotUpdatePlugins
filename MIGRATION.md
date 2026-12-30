@@ -5,7 +5,9 @@
 ## 一、迁移到新项目步骤
 
 ### 1. 拷贝插件目录
-将整个 `Plugins/HotUpdatePlugin` 目录复制到新项目的 `Plugins/` 下，重新生成项目文件并编译。
+将整个 `Plugins/HotUpdatePlugin` 目录复制到新项目的 `Plugins/` 下，同时确保新项目 `Plugins/` 下已启用依赖插件 `ControlFlows` 和 `AdvancedLoggingSystem`（`HotUpdate` 运行时模块依赖其 `ALS` 模块进行日志输出），重新生成项目文件并编译。
+
+> 运行时日志经 AdvancedLoggingSystem 输出到 `LogALS`、ALS 文件日志（保存在 ALS 设置指定的目录，默认 `Saved/Logs/ALS`，需传入能获取 `World` 的 UObject 上下文时写入）以及游戏内 Logs Viewer（默认 `Ctrl+Shift+L` 或控制台命令 `alslogs` 打开）。控制台 `log LogHotUpdate <级别>` 仍可用于调整热更日志的过滤级别。ALS 参数在 Project Settings → Plugins → Advanced Logging System 中配置（对应 `DefaultGame.ini` 的 `[/Script/ALS.ALS_Settings]` 节）。
 
 ### 2. 设置启动地图为插件内置启动地图
 在 `Config/DefaultEngine.ini` 的 `[/Script/EngineSettings.GameMapsSettings]` 中：

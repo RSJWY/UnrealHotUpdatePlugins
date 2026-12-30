@@ -2,6 +2,8 @@
 
 #include "Widgets/HotUpdateBaseVersionPanel.h"
 #include "Widgets/HotUpdateMainWindow.h"
+#include "Widgets/HotUpdatePanelState.h"
+#include "HotUpdateEditor.h"
 #include "HotUpdateEditorStyle.h"
 #include "HotUpdateNotificationHelper.h"
 #include "HotUpdateBaseVersionBuilder.h"
@@ -22,7 +24,6 @@
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/STableRow.h"
 #include "Misc/Paths.h"
-#include "Misc/MessageDialog.h"
 
 #define LOCTEXT_NAMESPACE "HotUpdateBaseVersionPanel"
 
@@ -59,6 +60,9 @@ void SHotUpdateBaseVersionPanel::Construct(const FArguments& InArgs)
 
 	// 默认输出目录
 	BuildConfig.OutputDirectory = FHotUpdateBaseVersionBuilder::GetDefaultOutputDirectory();
+
+	// 自动填充上次设置的值（覆盖默认值）
+	LoadLastUsedState();
 
 	ChildSlot
 	[
@@ -129,6 +133,8 @@ void SHotUpdateBaseVersionPanel::Construct(const FArguments& InArgs)
 
 SHotUpdateBaseVersionPanel::~SHotUpdateBaseVersionPanel()
 {
+	SaveLastUsedState();
+
 	if (Builder.IsValid())
 	{
 		Builder->OnBuildProgress.RemoveAll(this);
@@ -165,9 +171,17 @@ TSharedRef<SWidget> SHotUpdateBaseVersionPanel::CreateConfigSection()
 				.Text(FText::FromString(BuildConfig.VersionString))
 				.HintText(LOCTEXT("VersionHint", "如 1.0.0"))
 				.IsEnabled_Lambda([this]() { return !bIsPackaging; })
-				.OnTextCommitted_Lambda([this](const FText&, ETextCommit::Type Commit)
+				.OnTextCommitted_Lambda([this](const FText& Text, ETextCommit::Type Commit)
 				{
-					if (Commit == ETextCommit::OnEnter) OnApplyVersionClicked();
+					if (Commit == ETextCommit::OnEnter)
+					{
+						OnApplyVersionClicked();
+					}
+					else if (Commit != ETextCommit::Default)
+					{
+						BuildConfig.VersionString = Text.ToString();
+						SaveLastUsedState();
+					}
 				})
 				.Font(FHotUpdateEditorStyle::GetNormalFont())
 			]
@@ -392,6 +406,9 @@ FReply SHotUpdateBaseVersionPanel::OnBuildClicked()
 		{
 			BuildConfig.AndroidTextureFormat = *SelectedAndroidTextureFormat;
 		}
+
+	SaveLastUsedState();
+
 	// 验证版本号
 	if (BuildConfig.VersionString.IsEmpty())
 	{
@@ -477,7 +494,9 @@ void SHotUpdateBaseVersionPanel::OnBuildComplete(const FHotUpdateBaseVersionBuil
 
 FReply SHotUpdateBaseVersionPanel::OnBrowseOutputDirectory()
 {
-	return BrowseOutputDirectory(BuildConfig.OutputDirectory, OutputDirTextBox, BuildConfig.OutputDirectory);
+	const FReply Reply = BrowseOutputDirectory(BuildConfig.OutputDirectory, OutputDirTextBox, BuildConfig.OutputDirectory);
+	SaveLastUsedState();
+	return Reply;
 }
 
 TSharedRef<SWidget> SHotUpdateBaseVersionPanel::GenerateBuildConfigComboBoxItem(TSharedPtr<EHotUpdateBuildConfiguration> InItem)
@@ -495,6 +514,7 @@ void SHotUpdateBaseVersionPanel::OnBuildConfigSelected(TSharedPtr<EHotUpdateBuil
 	{
 		BuildConfig.BuildConfiguration = *InItem;
 	}
+	SaveLastUsedState();
 }
 
 FText SHotUpdateBaseVersionPanel::GetSelectedBuildConfigText() const
@@ -534,6 +554,7 @@ TSharedRef<SWidget> SHotUpdateBaseVersionPanel::CreateMinimalPackageSettings()
 				})
 				.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState) {
 					BuildConfig.MinimalPackageConfig.bEnableMinimalPackage = NewState == ECheckBoxState::Checked;
+					SaveLastUsedState();
 				})
 				[
 					SNew(STextBlock)
@@ -607,6 +628,7 @@ TSharedRef<SWidget> SHotUpdateBaseVersionPanel::CreateMinimalPackageSettings()
 							.OptionsSource(&PatchChunkStrategyOptions)
 							.OnGenerateWidget(this, &SHotUpdateBaseVersionPanel::GeneratePatchChunkStrategyComboBoxItem)
 							.OnSelectionChanged(this, &SHotUpdateBaseVersionPanel::OnPatchChunkStrategySelected)
+							.InitiallySelectedItem(SelectedPatchChunkStrategy)
 							[
 								SNew(STextBlock)
 								.Text(this, &SHotUpdateBaseVersionPanel::GetSelectedPatchChunkStrategyText)
@@ -775,6 +797,7 @@ void SHotUpdateBaseVersionPanel::OnDependencyStrategySelected(TSharedPtr<EHotUpd
 	{
 		BuildConfig.MinimalPackageConfig.DependencyStrategy = *InItem;
 	}
+	SaveLastUsedState();
 }
 
 FText SHotUpdateBaseVersionPanel::GetSelectedDependencyStrategyText() const
@@ -801,6 +824,7 @@ void SHotUpdateBaseVersionPanel::OnPatchChunkStrategySelected(TSharedPtr<EHotUpd
 	{
 		BuildConfig.MinimalPackageConfig.PatchChunkStrategy = *InItem;
 	}
+	SaveLastUsedState();
 }
 
 FText SHotUpdateBaseVersionPanel::GetSelectedPatchChunkStrategyText() const
@@ -822,6 +846,117 @@ EVisibility SHotUpdateBaseVersionPanel::GetMinimalPackageSettingsVisibility() co
 	return BuildConfig.MinimalPackageConfig.bEnableMinimalPackage ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
+void SHotUpdateBaseVersionPanel::LoadLastUsedState()
+{
+	const TCHAR* Section = TEXT("HotUpdate.LastUsed.BaseVersion");
+
+	HotUpdatePanelState::LoadString(Section, TEXT("VersionString"), BuildConfig.VersionString);
+	HotUpdatePanelState::LoadString(Section, TEXT("OutputDirectory"), BuildConfig.OutputDirectory);
+
+	int32 EnumValue = 0;
+	EnumValue = static_cast<int32>(BuildConfig.Platform);
+	if (HotUpdatePanelState::LoadInt(Section, TEXT("Platform"), EnumValue))
+	{
+		if (TSharedPtr<EHotUpdatePlatform> Option = HotUpdatePanelState::FindMatchingOption(PlatformOptions, static_cast<EHotUpdatePlatform>(EnumValue)))
+		{
+			SelectedPlatform = Option;
+			BuildConfig.Platform = *Option;
+		}
+	}
+
+	EnumValue = static_cast<int32>(BuildConfig.AndroidTextureFormat);
+	if (HotUpdatePanelState::LoadInt(Section, TEXT("AndroidTextureFormat"), EnumValue))
+	{
+		if (TSharedPtr<EHotUpdateAndroidTextureFormat> Option = HotUpdatePanelState::FindMatchingOption(AndroidTextureFormatOptions, static_cast<EHotUpdateAndroidTextureFormat>(EnumValue)))
+		{
+			SelectedAndroidTextureFormat = Option;
+			BuildConfig.AndroidTextureFormat = *Option;
+		}
+	}
+
+	EnumValue = static_cast<int32>(BuildConfig.BuildConfiguration);
+	if (HotUpdatePanelState::LoadInt(Section, TEXT("BuildConfiguration"), EnumValue))
+	{
+		if (TSharedPtr<EHotUpdateBuildConfiguration> Option = HotUpdatePanelState::FindMatchingOption(BuildConfigOptions, static_cast<EHotUpdateBuildConfiguration>(EnumValue)))
+		{
+			SelectedBuildConfig = Option;
+			BuildConfig.BuildConfiguration = *Option;
+		}
+	}
+
+	HotUpdatePanelState::LoadBool(Section, TEXT("bEnableMinimalPackage"), BuildConfig.MinimalPackageConfig.bEnableMinimalPackage);
+
+	EnumValue = static_cast<int32>(BuildConfig.MinimalPackageConfig.DependencyStrategy);
+	if (HotUpdatePanelState::LoadInt(Section, TEXT("DependencyStrategy"), EnumValue))
+	{
+		if (TSharedPtr<EHotUpdateDependencyStrategy> Option = HotUpdatePanelState::FindMatchingOption(DependencyStrategyOptions, static_cast<EHotUpdateDependencyStrategy>(EnumValue)))
+		{
+			SelectedDependencyStrategy = Option;
+			BuildConfig.MinimalPackageConfig.DependencyStrategy = *Option;
+		}
+	}
+
+	EnumValue = static_cast<int32>(BuildConfig.MinimalPackageConfig.PatchChunkStrategy);
+	if (HotUpdatePanelState::LoadInt(Section, TEXT("PatchChunkStrategy"), EnumValue))
+	{
+		if (TSharedPtr<EHotUpdateChunkStrategy> Option = HotUpdatePanelState::FindMatchingOption(PatchChunkStrategyOptions, static_cast<EHotUpdateChunkStrategy>(EnumValue)))
+		{
+			SelectedPatchChunkStrategy = Option;
+			BuildConfig.MinimalPackageConfig.PatchChunkStrategy = *Option;
+		}
+	}
+
+	HotUpdatePanelState::LoadInt(Section, TEXT("MaxChunkSizeMB"), BuildConfig.MinimalPackageConfig.PatchChunkConfig.SizeBasedConfig.MaxChunkSizeMB);
+	BuildConfig.MinimalPackageConfig.PatchChunkConfig.SizeBasedConfig.MaxChunkSizeMB =
+		FMath::Clamp(BuildConfig.MinimalPackageConfig.PatchChunkConfig.SizeBasedConfig.MaxChunkSizeMB, 1, 2048);
+
+	TArray<FString> SavedWhitelist;
+	if (HotUpdatePanelState::LoadStringArray(Section, TEXT("WhitelistDirectories"), SavedWhitelist))
+	{
+		BuildConfig.MinimalPackageConfig.WhitelistDirectories.Empty();
+		WhitelistDirectoryItems.Empty();
+		for (const FString& Path : SavedWhitelist)
+		{
+			TSharedPtr<FDirectoryPath> Dir = MakeShareable(new FDirectoryPath());
+			Dir->Path = Path;
+			WhitelistDirectoryItems.Add(Dir);
+			BuildConfig.MinimalPackageConfig.WhitelistDirectories.Add(*Dir);
+		}
+	}
+}
+
+void SHotUpdateBaseVersionPanel::SaveLastUsedState() const
+{
+	const TCHAR* Section = TEXT("HotUpdate.LastUsed.BaseVersion");
+
+	const FString Version = VersionTextBox.IsValid() ? VersionTextBox->GetText().ToString() : BuildConfig.VersionString;
+	const FString OutputDir = OutputDirTextBox.IsValid() ? OutputDirTextBox->GetText().ToString() : BuildConfig.OutputDirectory;
+	HotUpdatePanelState::SaveString(Section, TEXT("VersionString"), Version);
+	HotUpdatePanelState::SaveString(Section, TEXT("OutputDirectory"), OutputDir);
+
+	HotUpdatePanelState::SaveInt(Section, TEXT("Platform"), static_cast<int32>(SelectedPlatform.IsValid() ? *SelectedPlatform : BuildConfig.Platform));
+	HotUpdatePanelState::SaveInt(Section, TEXT("AndroidTextureFormat"), static_cast<int32>(SelectedAndroidTextureFormat.IsValid() ? *SelectedAndroidTextureFormat : BuildConfig.AndroidTextureFormat));
+	HotUpdatePanelState::SaveInt(Section, TEXT("BuildConfiguration"), static_cast<int32>(SelectedBuildConfig.IsValid() ? *SelectedBuildConfig : BuildConfig.BuildConfiguration));
+	HotUpdatePanelState::SaveBool(Section, TEXT("bEnableMinimalPackage"), BuildConfig.MinimalPackageConfig.bEnableMinimalPackage);
+	HotUpdatePanelState::SaveInt(Section, TEXT("DependencyStrategy"), static_cast<int32>(SelectedDependencyStrategy.IsValid() ? *SelectedDependencyStrategy : BuildConfig.MinimalPackageConfig.DependencyStrategy));
+	HotUpdatePanelState::SaveInt(Section, TEXT("PatchChunkStrategy"), static_cast<int32>(SelectedPatchChunkStrategy.IsValid() ? *SelectedPatchChunkStrategy : BuildConfig.MinimalPackageConfig.PatchChunkStrategy));
+	HotUpdatePanelState::SaveInt(Section, TEXT("MaxChunkSizeMB"), MaxChunkSizeSpinBox.IsValid()
+		? FMath::RoundToInt(MaxChunkSizeSpinBox->GetValue())
+		: BuildConfig.MinimalPackageConfig.PatchChunkConfig.SizeBasedConfig.MaxChunkSizeMB);
+
+	TArray<FString> SavedWhitelist;
+	for (const TSharedPtr<FDirectoryPath>& Item : WhitelistDirectoryItems)
+	{
+		if (Item.IsValid())
+		{
+			SavedWhitelist.Add(Item->Path);
+		}
+	}
+	HotUpdatePanelState::SaveStringArray(Section, TEXT("WhitelistDirectories"), SavedWhitelist);
+
+	HotUpdatePanelState::Flush();
+}
+
 #undef LOCTEXT_NAMESPACE
 FReply SHotUpdateBaseVersionPanel::OnApplyVersionClicked()
 {
@@ -829,7 +964,28 @@ FReply SHotUpdateBaseVersionPanel::OnApplyVersionClicked()
 	FString Error;
 	const FString Version = VersionTextBox->GetText().ToString();
 	const bool bApplied = HotUpdateUtils::ApplyProjectVersion(Version, Error);
-	if (bApplied) BuildConfig.VersionString = Version;
-	FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(bApplied ? TEXT("项目版本已保存: ") + Version : Error));
+
+	// 无论应用成功与否都记住当前输入，下次打开工具时回填
+	BuildConfig.VersionString = Version;
+	SaveLastUsedState();
+
+	if (bApplied)
+	{
+		UE_LOG(LogHotUpdateEditor, Log, TEXT("项目版本已保存: %s"), *Version);
+		if (StatusTextBlock.IsValid())
+		{
+			StatusTextBlock->SetText(FText::FromString(FString::Printf(TEXT("项目版本已保存: %s"), *Version)));
+			StatusTextBlock->SetColorAndOpacity(FHotUpdateEditorStyle::GetSuccessColor());
+		}
+	}
+	else
+	{
+		UE_LOG(LogHotUpdateEditor, Error, TEXT("应用项目版本失败: %s"), *Error);
+		if (StatusTextBlock.IsValid())
+		{
+			StatusTextBlock->SetText(FText::FromString(Error));
+			StatusTextBlock->SetColorAndOpacity(FHotUpdateEditorStyle::GetErrorColor());
+		}
+	}
 	return FReply::Handled();
 }

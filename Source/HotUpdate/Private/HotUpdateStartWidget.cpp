@@ -619,7 +619,7 @@ void UHotUpdateStartWidget::EnterTargetMap()
 		PC->SetInputMode(FInputModeGameOnly().SetConsumeCaptureMouseDown(false));
 	}
 
-	UE_LOG(LogHotUpdate, Log, TEXT("HotUpdateStartWidget: opening target game map %s"), *TargetMap);
+	HU_LOG(this, Log, TEXT("HotUpdateStartWidget: opening target game map %s"), *TargetMap);
 	UGameplayStatics::OpenLevel(this, FName(*TargetMap), true);
 }
 

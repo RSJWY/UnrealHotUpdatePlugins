@@ -167,18 +167,18 @@ void UHotUpdateSettings::LoadOrCreate()
 	if (TryWriteNewIni(PrimaryPath, DefaultContent))
 	{
 		ConfigFilePath = PrimaryPath;
-		UE_LOG(LogHotUpdate, Log, TEXT("Created default HotUpdate runtime ini: %s"), *ConfigFilePath);
+		HU_LOG(nullptr, Log, TEXT("Created default HotUpdate runtime ini: %s"), *ConfigFilePath);
 		return;
 	}
 
 	if (TryWriteNewIni(FallbackPath, DefaultContent))
 	{
 		ConfigFilePath = FallbackPath;
-		UE_LOG(LogHotUpdate, Log, TEXT("ProjectDir not writable, created default HotUpdate runtime ini at fallback path: %s"), *ConfigFilePath);
+		HU_LOG(nullptr, Log, TEXT("ProjectDir not writable, created default HotUpdate runtime ini at fallback path: %s"), *ConfigFilePath);
 		return;
 	}
 
-	UE_LOG(LogHotUpdate, Warning, TEXT("Failed to create HotUpdate.ini in ProjectDir or ProjectSavedDir. Using built-in defaults."));
+	HU_LOG(nullptr, Warning, TEXT("Failed to create HotUpdate.ini in ProjectDir or ProjectSavedDir. Using built-in defaults."));
 }
 
 void UHotUpdateSettings::LoadFromFile(const FString& IniPath)
@@ -201,7 +201,7 @@ void UHotUpdateSettings::LoadFromFile(const FString& IniPath)
 		}
 		else
 		{
-			UE_LOG(LogHotUpdate, Warning, TEXT("Invalid ManifestUrl in %s: [%s] (%s), keeping default [%s]"), *IniPath, *Value, *Error, *ManifestUrl);
+			HU_LOG(nullptr, Warning, TEXT("Invalid ManifestUrl in %s: [%s] (%s), keeping default [%s]"), *IniPath, *Value, *Error, *ManifestUrl);
 		}
 	}
 
@@ -214,7 +214,7 @@ void UHotUpdateSettings::LoadFromFile(const FString& IniPath)
 		}
 		else
 		{
-			UE_LOG(LogHotUpdate, Warning, TEXT("Invalid ResourceBaseUrl in %s: [%s] (%s), keeping default [%s]"), *IniPath, *Value, *Error, *ResourceBaseUrl);
+			HU_LOG(nullptr, Warning, TEXT("Invalid ResourceBaseUrl in %s: [%s] (%s), keeping default [%s]"), *IniPath, *Value, *Error, *ResourceBaseUrl);
 		}
 	}
 
@@ -269,7 +269,7 @@ void UHotUpdateSettings::LoadFromFile(const FString& IniPath)
 		}
 		else
 		{
-			UE_LOG(LogHotUpdate, Warning, TEXT("Unknown UpdateMode [%s] in %s, keeping default"), *Value, *IniPath);
+			HU_LOG(nullptr, Warning, TEXT("Unknown UpdateMode [%s] in %s, keeping default"), *Value, *IniPath);
 		}
 	}
 	if (ConfigFile.GetBool(SectionBehavior, TEXT("bAutoCheckOnStartup"), BoolValue))
@@ -291,7 +291,7 @@ void UHotUpdateSettings::LoadFromFile(const FString& IniPath)
 	}
 
 	ConfigFilePath = IniPath;
-	UE_LOG(LogHotUpdate, Log, TEXT("Loaded HotUpdate runtime ini: %s"), *IniPath);
+	HU_LOG(nullptr, Log, TEXT("Loaded HotUpdate runtime ini: %s"), *IniPath);
 }
 
 FString UHotUpdateSettings::BuildDefaultIniContent() const

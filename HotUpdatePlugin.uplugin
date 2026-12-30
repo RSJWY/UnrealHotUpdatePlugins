@@ -16,6 +16,10 @@
 		{
 			"Name": "ControlFlows",
 			"Enabled": true
+		},
+		{
+			"Name": "AdvancedLoggingSystem",
+			"Enabled": true
 		}
 	],
 	"IsExperimentalVersion": false,
@@ -29,7 +33,8 @@
 				"HTTP",
 				"PakFile",
 				"Json",
-				"JsonUtilities"
+				"JsonUtilities",
+				"ALS"
 			]
 		},
 		{

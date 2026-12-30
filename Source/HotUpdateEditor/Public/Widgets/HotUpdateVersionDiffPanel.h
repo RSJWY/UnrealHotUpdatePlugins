@@ -21,6 +21,7 @@ public:
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
+	~SHotUpdateVersionDiffPanel();
 
 	/** 设置差异报告 */
 	void SetDiffReport(const FHotUpdateDiffReport& InReport);
@@ -129,4 +130,7 @@ private:
 
 	/** 是否已加载 */
 	bool bIsLoaded;
+
+	/** 保存上次设置的目录路径 */
+	void SaveLastUsedState() const;
 };

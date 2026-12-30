@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "Widgets/HotUpdateVersionDiffPanel.h"
+#include "Widgets/HotUpdatePanelState.h"
 #include "HotUpdateEditor.h"
 #include "HotUpdateEditorStyle.h"
 #include "HotUpdateDiffTool.h"
@@ -30,6 +31,10 @@ void SHotUpdateVersionDiffPanel::Construct(const FArguments& InArgs)
 {
 	ParentWindow = InArgs._ParentWindow;
 	bIsLoaded = false;
+
+	const TCHAR* Section = TEXT("HotUpdate.LastUsed.VersionDiff");
+	HotUpdatePanelState::LoadString(Section, TEXT("BaseVersionPath"), BaseVersionPath);
+	HotUpdatePanelState::LoadString(Section, TEXT("TargetVersionPath"), TargetVersionPath);
 
 	ChildSlot
 	[
@@ -68,6 +73,21 @@ void SHotUpdateVersionDiffPanel::Construct(const FArguments& InArgs)
 			CreateStatisticsPanel()
 		]
 	];
+}
+
+SHotUpdateVersionDiffPanel::~SHotUpdateVersionDiffPanel()
+{
+	SaveLastUsedState();
+}
+
+void SHotUpdateVersionDiffPanel::SaveLastUsedState() const
+{
+	const TCHAR* Section = TEXT("HotUpdate.LastUsed.VersionDiff");
+	const FString BasePath = BasePathTextBox.IsValid() ? BasePathTextBox->GetText().ToString() : BaseVersionPath;
+	const FString TargetPath = TargetPathTextBox.IsValid() ? TargetPathTextBox->GetText().ToString() : TargetVersionPath;
+	HotUpdatePanelState::SaveString(Section, TEXT("BaseVersionPath"), BasePath);
+	HotUpdatePanelState::SaveString(Section, TEXT("TargetVersionPath"), TargetPath);
+	HotUpdatePanelState::Flush();
 }
 
 TSharedRef<SWidget> SHotUpdateVersionDiffPanel::CreateToolbar()
@@ -282,6 +302,8 @@ FReply SHotUpdateVersionDiffPanel::OnLoadVersionsClicked()
 {
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("OnLoadVersionsClicked: BaseVersionPath='%s', TargetVersionPath='%s'"),
 		*BaseVersionPath, *TargetVersionPath);
+
+	SaveLastUsedState();
 
 	if (BaseVersionPath.IsEmpty() || TargetVersionPath.IsEmpty())
 	{

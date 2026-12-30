@@ -2,6 +2,7 @@
 
 #include "Widgets/HotUpdatePackagingPanel.h"
 #include "Widgets/HotUpdateMainWindow.h"
+#include "Widgets/HotUpdatePanelState.h"
 #include "HotUpdateEditor.h"
 #include "HotUpdateEditorSettings.h"
 #include "HotUpdateEditorStyle.h"
@@ -47,7 +48,11 @@ void SHotUpdatePackagingPanel::Construct(const FArguments& InArgs)
 	ChunkStrategyOptions.Add(MakeShareable(new EHotUpdateChunkStrategy(EHotUpdateChunkStrategy::Size)));
 	SelectedChunkStrategy = ChunkStrategyOptions[1]; // 默认 Size
 
-	// 初始化版本选择选项
+	// 默认输出目录（先设默认值，再由上次设置覆盖）
+	PackageConfig.OutputDirectory.Path = HotUpdateUtils::GetVersionsRootDir();
+	LoadLastUsedState();
+
+	// 初始化版本选择选项（内部会按已恢复的 BasedOnVersion 匹配基准版本）
 	RefreshVersionSelectOptions();
 
 	// 创建更新包构建器
@@ -56,9 +61,6 @@ void SHotUpdatePackagingPanel::Construct(const FArguments& InArgs)
 	PatchPackageBuilder->OnComplete.AddSP(this, &SHotUpdatePackagingPanel::OnPackagingComplete);
 
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("SHotUpdatePackagingPanel::Construct 完成"));
-
-	// 默认输出目录
-	PackageConfig.OutputDirectory.Path = HotUpdateUtils::GetVersionsRootDir();
 
 	ChildSlot
 	[
@@ -79,6 +81,8 @@ void SHotUpdatePackagingPanel::Construct(const FArguments& InArgs)
 
 SHotUpdatePackagingPanel::~SHotUpdatePackagingPanel()
 {
+	SaveLastUsedState();
+
 	if (PatchPackageBuilder.IsValid())
 	{
 		PatchPackageBuilder->OnProgress.RemoveAll(this);
@@ -409,7 +413,7 @@ TSharedRef<SWidget> SHotUpdatePackagingPanel::CreateBasicSettings()
 			.Padding(0, 2, 12, 2)
 			[
 				SAssignNew(SkipCookCheckBox, SCheckBox)
-				.IsChecked(ECheckBoxState::Unchecked)
+				.IsChecked(bSkipCook ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
 				.ToolTipText(LOCTEXT("SkipCookTooltip", "跳过 Cook 步骤，使用已有的 cooked 文件打包。如不确定请勿勾选，否则热更可能不生效"))
 				[
 					SNew(STextBlock)
@@ -421,7 +425,7 @@ TSharedRef<SWidget> SHotUpdatePackagingPanel::CreateBasicSettings()
 			.Padding(0, 2, 12, 2)
 			[
 				SAssignNew(IncrementalCookCheckBox, SCheckBox)
-				.IsChecked(ECheckBoxState::Checked)
+				.IsChecked(bIncrementalCook ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
 				.ToolTipText(LOCTEXT("IncrementalCookTooltip", "只 Cook 有变更的资源，大幅减少 Cook 时间。基于 Diff 结果确定变更资源，使用 -PACKAGE 只 Cook 指定资源。需要已有 Cooked 输出作为基准"))
 				[
 					SNew(STextBlock)
@@ -433,7 +437,7 @@ TSharedRef<SWidget> SHotUpdatePackagingPanel::CreateBasicSettings()
 			.Padding(0, 2, 12, 2)
 			[
 				SAssignNew(SkipBuildCheckBox, SCheckBox)
-				.IsChecked(ECheckBoxState::Checked)
+				.IsChecked(bSkipBuild ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
 				.ToolTipText(LOCTEXT("SkipBuildTooltip", "跳过编译步骤。如果项目已编译，可以跳过以避免 Live Coding 冲突。如不确定请勿勾选，否则可能使用旧代码逻辑"))
 				[
 					SNew(STextBlock)
@@ -727,6 +731,7 @@ FReply SHotUpdatePackagingPanel::OnPackageClicked()
 
 	// 更新配置
 	UpdatePackageConfigFromUI();
+	SaveLastUsedState();
 
 	// 构建热更包
 	FHotUpdatePatchPackageConfig PatchConfig;
@@ -821,6 +826,7 @@ void SHotUpdatePackagingPanel::OnChunkStrategySelected(TSharedPtr<EHotUpdateChun
 	{
 		PackageConfig.ChunkStrategy = *InItem;
 	}
+	SaveLastUsedState();
 }
 
 FText SHotUpdatePackagingPanel::GetSelectedChunkStrategyText() const
@@ -850,6 +856,12 @@ void SHotUpdatePackagingPanel::RefreshVersionSelectOptions()
 		PreviousVersionString = SelectedVersion->VersionString;
 		PreviousManifestPath = SelectedVersion->FileManifestPath;
 	}
+	else if (!PackageConfig.BasedOnVersion.IsEmpty())
+	{
+		// 首次打开时尝试恢复上次选择的基准版本
+		PreviousVersionString = PackageConfig.BasedOnVersion;
+		PreviousManifestPath = PackageConfig.BaseFileManifestPath;
+	}
 
 	VersionSelectOptions.Empty();
 
@@ -872,6 +884,18 @@ void SHotUpdatePackagingPanel::RefreshVersionSelectOptions()
 		if (Found)
 		{
 			SelectedVersion = *Found;
+		}
+		else
+		{
+			const TSharedPtr<FHotUpdateVersionSelectItem>* Fallback = VersionSelectOptions.FindByPredicate(
+				[&PreviousVersionString](const TSharedPtr<FHotUpdateVersionSelectItem>& Item)
+				{
+					return Item.IsValid() && Item->VersionString == PreviousVersionString;
+				});
+			if (Fallback)
+			{
+				SelectedVersion = *Fallback;
+			}
 		}
 	}
 
@@ -1056,6 +1080,90 @@ TSharedRef<SWidget> SHotUpdatePackagingPanel::CreateChunkSettings()
 				]
 			]
 		];
+}
+
+void SHotUpdatePackagingPanel::LoadLastUsedState()
+{
+	const TCHAR* Section = TEXT("HotUpdate.LastUsed.Packaging");
+
+	HotUpdatePanelState::LoadString(Section, TEXT("VersionString"), PackageConfig.VersionString);
+	HotUpdatePanelState::LoadString(Section, TEXT("OutputDirectory"), PackageConfig.OutputDirectory.Path);
+	HotUpdatePanelState::LoadString(Section, TEXT("BasedOnVersion"), PackageConfig.BasedOnVersion);
+	HotUpdatePanelState::LoadString(Section, TEXT("BaseFileManifestPath"), PackageConfig.BaseFileManifestPath);
+
+	int32 EnumValue = static_cast<int32>(PackageConfig.Platform);
+	if (HotUpdatePanelState::LoadInt(Section, TEXT("Platform"), EnumValue))
+	{
+		if (TSharedPtr<EHotUpdatePlatform> Option = HotUpdatePanelState::FindMatchingOption(PlatformOptions, static_cast<EHotUpdatePlatform>(EnumValue)))
+		{
+			SelectedPlatform = Option;
+			PackageConfig.Platform = *Option;
+		}
+	}
+
+	EnumValue = static_cast<int32>(PackageConfig.AndroidTextureFormat);
+	if (HotUpdatePanelState::LoadInt(Section, TEXT("AndroidTextureFormat"), EnumValue))
+	{
+		if (TSharedPtr<EHotUpdateAndroidTextureFormat> Option = HotUpdatePanelState::FindMatchingOption(AndroidTextureFormatOptions, static_cast<EHotUpdateAndroidTextureFormat>(EnumValue)))
+		{
+			SelectedAndroidTextureFormat = Option;
+			PackageConfig.AndroidTextureFormat = *Option;
+		}
+	}
+
+	EnumValue = static_cast<int32>(PackageConfig.OutputFormat);
+	if (HotUpdatePanelState::LoadInt(Section, TEXT("OutputFormat"), EnumValue))
+	{
+		PackageConfig.OutputFormat = static_cast<EHotUpdateOutputFormat>(FMath::Clamp(EnumValue, 0, static_cast<int32>(EHotUpdateOutputFormat::IoStore)));
+	}
+
+	HotUpdatePanelState::LoadBool(Section, TEXT("bEnableCompression"), PackageConfig.bEnableCompression);
+	HotUpdatePanelState::LoadInt(Section, TEXT("CompressionLevel"), PackageConfig.CompressionLevel);
+	PackageConfig.CompressionLevel = FMath::Clamp(PackageConfig.CompressionLevel, 0, 9);
+
+	HotUpdatePanelState::LoadInt(Section, TEXT("ChunkId"), PackageConfig.ChunkId);
+
+	EnumValue = static_cast<int32>(PackageConfig.ChunkStrategy);
+	if (HotUpdatePanelState::LoadInt(Section, TEXT("ChunkStrategy"), EnumValue))
+	{
+		if (TSharedPtr<EHotUpdateChunkStrategy> Option = HotUpdatePanelState::FindMatchingOption(ChunkStrategyOptions, static_cast<EHotUpdateChunkStrategy>(EnumValue)))
+		{
+			SelectedChunkStrategy = Option;
+			PackageConfig.ChunkStrategy = *Option;
+		}
+	}
+
+	HotUpdatePanelState::LoadInt(Section, TEXT("MaxChunkSizeMB"), PackageConfig.MaxChunkSizeMB);
+	PackageConfig.MaxChunkSizeMB = FMath::Clamp(PackageConfig.MaxChunkSizeMB, 1, 2048);
+
+	HotUpdatePanelState::LoadBool(Section, TEXT("bSkipCook"), bSkipCook);
+	HotUpdatePanelState::LoadBool(Section, TEXT("bIncrementalCook"), bIncrementalCook);
+	HotUpdatePanelState::LoadBool(Section, TEXT("bSkipBuild"), bSkipBuild);
+}
+
+void SHotUpdatePackagingPanel::SaveLastUsedState() const
+{
+	const TCHAR* Section = TEXT("HotUpdate.LastUsed.Packaging");
+
+	HotUpdatePanelState::SaveString(Section, TEXT("VersionString"), VersionTextBox.IsValid() ? VersionTextBox->GetText().ToString() : PackageConfig.VersionString);
+	HotUpdatePanelState::SaveString(Section, TEXT("OutputDirectory"), OutputDirTextBox.IsValid() ? OutputDirTextBox->GetText().ToString() : PackageConfig.OutputDirectory.Path);
+	HotUpdatePanelState::SaveString(Section, TEXT("BasedOnVersion"), PackageConfig.BasedOnVersion);
+	HotUpdatePanelState::SaveString(Section, TEXT("BaseFileManifestPath"), PackageConfig.BaseFileManifestPath);
+
+	HotUpdatePanelState::SaveInt(Section, TEXT("Platform"), static_cast<int32>(SelectedPlatform.IsValid() ? *SelectedPlatform : PackageConfig.Platform));
+	HotUpdatePanelState::SaveInt(Section, TEXT("AndroidTextureFormat"), static_cast<int32>(SelectedAndroidTextureFormat.IsValid() ? *SelectedAndroidTextureFormat : PackageConfig.AndroidTextureFormat));
+	HotUpdatePanelState::SaveInt(Section, TEXT("OutputFormat"), static_cast<int32>(PackageConfig.OutputFormat));
+	HotUpdatePanelState::SaveBool(Section, TEXT("bEnableCompression"), PackageConfig.bEnableCompression);
+	HotUpdatePanelState::SaveInt(Section, TEXT("CompressionLevel"), PackageConfig.CompressionLevel);
+	HotUpdatePanelState::SaveInt(Section, TEXT("ChunkId"), PackageConfig.ChunkId);
+	HotUpdatePanelState::SaveInt(Section, TEXT("ChunkStrategy"), static_cast<int32>(SelectedChunkStrategy.IsValid() ? *SelectedChunkStrategy : PackageConfig.ChunkStrategy));
+	HotUpdatePanelState::SaveInt(Section, TEXT("MaxChunkSizeMB"), MaxChunkSizeSpinBox.IsValid() ? FMath::RoundToInt(MaxChunkSizeSpinBox->GetValue()) : PackageConfig.MaxChunkSizeMB);
+
+	HotUpdatePanelState::SaveBool(Section, TEXT("bSkipCook"), SkipCookCheckBox.IsValid() ? SkipCookCheckBox->IsChecked() : bSkipCook);
+	HotUpdatePanelState::SaveBool(Section, TEXT("bIncrementalCook"), IncrementalCookCheckBox.IsValid() ? IncrementalCookCheckBox->IsChecked() : bIncrementalCook);
+	HotUpdatePanelState::SaveBool(Section, TEXT("bSkipBuild"), SkipBuildCheckBox.IsValid() ? SkipBuildCheckBox->IsChecked() : bSkipBuild);
+
+	HotUpdatePanelState::Flush();
 }
 
 #undef LOCTEXT_NAMESPACE

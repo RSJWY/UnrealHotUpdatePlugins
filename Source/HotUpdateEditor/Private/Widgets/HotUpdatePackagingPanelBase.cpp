@@ -49,6 +49,7 @@ void SHotUpdatePackagingPanelBase::OnPlatformSelected(TSharedPtr<EHotUpdatePlatf
 	{
 		GetTargetPlatformRef() = *InItem;
 	}
+	SavePanelState();
 }
 
 FText SHotUpdatePackagingPanelBase::GetSelectedPlatformText() const
@@ -75,6 +76,7 @@ void SHotUpdatePackagingPanelBase::OnAndroidTextureFormatSelected(TSharedPtr<EHo
 	{
 		GetTargetTextureFormatRef() = *InItem;
 	}
+	SavePanelState();
 }
 
 FText SHotUpdatePackagingPanelBase::GetSelectedAndroidTextureFormatText() const

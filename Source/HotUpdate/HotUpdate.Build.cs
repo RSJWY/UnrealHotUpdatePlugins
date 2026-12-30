@@ -28,7 +28,8 @@ public class HotUpdate : ModuleRules
 			"PakFile",
 			"AssetRegistry",
 			"Slate",
-			"SlateCore"
+			"SlateCore",
+			"ALS"
 		});
 	}
 }

@@ -59,6 +59,9 @@ protected:
 	// === 取消操作 ===
 	virtual void CancelCurrentBuild() {}
 
+	/** 配置项变动后由子类保存“上次设置”（子类无需持久化时保持默认空实现） */
+	virtual void SavePanelState() {}
+
 	// === 状态管理 ===
 	void SetStatusText(const FString& Text, const FSlateColor& Color);
 	void ResetProgressUI();

@@ -23,7 +23,7 @@ void FHotUpdatePakManager::Initialize(const FString& InPakDirectory)
 		PlatformFile.CreateDirectoryTree(*PakDirectory);
 	}
 
-	UE_LOG(LogHotUpdate, Log, TEXT("PakManager initialized. Directory: %s"), *PakDirectory);
+	HU_LOG(nullptr, Log, TEXT("PakManager initialized. Directory: %s"), *PakDirectory);
 }
 
 FPakPlatformFile* FHotUpdatePakManager::GetOrInitPakPlatformFile()
@@ -46,16 +46,16 @@ FPakPlatformFile* FHotUpdatePakManager::GetOrInitPakPlatformFile()
 	IPlatformFile* LowerLevel = &FileManager.GetPlatformFile();
 	if (!PakFile->Initialize(LowerLevel, FCommandLine::Get()))
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Failed to initialize PakPlatformFile"));
+		HU_LOG(nullptr, Error, TEXT("Failed to initialize PakPlatformFile"));
 		return nullptr;
 	}
 	if (!FileManager.InsertPlatformFile(PakFile))
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Failed to insert PakPlatformFile into platform file chain"));
+		HU_LOG(nullptr, Error, TEXT("Failed to insert PakPlatformFile into platform file chain"));
 		return nullptr;
 	}
 
-	UE_LOG(LogHotUpdate, Log, TEXT("Initialized and inserted PakPlatformFile into platform file chain"));
+	HU_LOG(nullptr, Log, TEXT("Initialized and inserted PakPlatformFile into platform file chain"));
 	return PakFile;
 }
 
@@ -70,7 +70,7 @@ bool FHotUpdatePakManager::MountPakInternal(const FString& PakPath, int32 PakOrd
 	// 检查是否已挂载
 	if (IsPakMounted(PakPath))
 	{
-		UE_LOG(LogHotUpdate, Log, TEXT("Pak already mounted, skipping: %s"), *PakPath);
+		HU_LOG(nullptr, Log, TEXT("Pak already mounted, skipping: %s"), *PakPath);
 		return true;
 	}
 
@@ -78,7 +78,7 @@ bool FHotUpdatePakManager::MountPakInternal(const FString& PakPath, int32 PakOrd
 	FPakPlatformFile* PakPlatformFile = GetOrInitPakPlatformFile();
 	if (!PakPlatformFile)
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("PakPlatformFile not available"));
+		HU_LOG(nullptr, Error, TEXT("PakPlatformFile not available"));
 		return false;
 	}
 
@@ -86,7 +86,7 @@ bool FHotUpdatePakManager::MountPakInternal(const FString& PakPath, int32 PakOrd
 	IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
 	if (!PlatformFile.FileExists(*PakPath))
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Pak file not found: %s"), *PakPath);
+		HU_LOG(nullptr, Error, TEXT("Pak file not found: %s"), *PakPath);
 		return false;
 	}
 
@@ -118,7 +118,7 @@ bool FHotUpdatePakManager::MountPakInternal(const FString& PakPath, int32 PakOrd
 			if (const FGuid* ExistingGuid = RegisteredEncryptionKeys.Find(EncryptionKey))
 			{
 				KeyGuid = *ExistingGuid;
-				UE_LOG(LogHotUpdate, Log, TEXT("Reusing registered encryption key for Pak: %s"), *PakPath);
+				HU_LOG(nullptr, Log, TEXT("Reusing registered encryption key for Pak: %s"), *PakPath);
 			}
 			else
 			{
@@ -130,14 +130,14 @@ bool FHotUpdatePakManager::MountPakInternal(const FString& PakPath, int32 PakOrd
 					FCrc::MemCrc32(KeyBytes.GetData() + 12, 4)
 				);
 				RegisteredEncryptionKeys.Add(EncryptionKey, KeyGuid);
-				UE_LOG(LogHotUpdate, Log, TEXT("Registered new encryption key with engine for Pak: %s"), *PakPath);
+				HU_LOG(nullptr, Log, TEXT("Registered new encryption key with engine for Pak: %s"), *PakPath);
 			}
 
 			FCoreDelegates::GetRegisterEncryptionKeyMulticastDelegate().Broadcast(KeyGuid, AesKey);
 		}
 		else
 		{
-			UE_LOG(LogHotUpdate, Error, TEXT("Failed to convert encryption key to bytes, refusing to mount unencrypted: %s"), *EncryptionKey);
+			HU_LOG(nullptr, Error, TEXT("Failed to convert encryption key to bytes, refusing to mount unencrypted: %s"), *EncryptionKey);
 			return false;
 		}
 	}
@@ -158,11 +158,11 @@ bool FHotUpdatePakManager::MountPakInternal(const FString& PakPath, int32 PakOrd
 		const int32 NewIndex = MountedPaks.Add(Metadata);
 		PakPathToIndex.Add(PakPath, NewIndex);
 
-		UE_LOG(LogHotUpdate, Log, TEXT("Mounted Pak: %s (Order: %d, Encrypted: %s)"), *PakPath, PakOrder, bUseEncryption ? TEXT("true") : TEXT("false"));
+		HU_LOG(nullptr, Log, TEXT("Mounted Pak: %s (Order: %d, Encrypted: %s)"), *PakPath, PakOrder, bUseEncryption ? TEXT("true") : TEXT("false"));
 	}
 	else
 	{
-		UE_LOG(LogHotUpdate, Error, TEXT("Failed to mount Pak: %s"), *PakPath);
+		HU_LOG(nullptr, Error, TEXT("Failed to mount Pak: %s"), *PakPath);
 	}
 
 	return bSuccess;
@@ -188,14 +188,14 @@ int32 FHotUpdatePakManager::MountManifestPaks(const FHotUpdateManifest& Manifest
 				|| !FPaths::FileExists(*(ContainerPakDir / Container.UtocFile.Path))
 				|| !FPaths::FileExists(*(ContainerPakDir / Container.UcasFile.Path)))))
 		{
-			UE_LOG(LogHotUpdate, Error, TEXT("Incomplete container in manifest: %s"), *Container.ContainerName);
+			HU_LOG(nullptr, Error, TEXT("Incomplete container in manifest: %s"), *Container.ContainerName);
 			break;
 		}
 
 		if (bIoStore && (!FIoDispatcher::IsInitialized()
 			|| !FIoDispatcher::Get().DoesChunkExist(CreateIoChunkId(0, 0, EIoChunkType::ScriptObjects))))
 		{
-			UE_LOG(LogHotUpdate, Error, TEXT("IoStore patch requires a mounted global container: %s"), *Container.ContainerName);
+			HU_LOG(nullptr, Error, TEXT("IoStore patch requires a mounted global container: %s"), *Container.ContainerName);
 			break;
 		}
 
@@ -253,11 +253,11 @@ bool FHotUpdatePakManager::UnmountPak(const FString& PakPath)
 			}
 		}
 
-		UE_LOG(LogHotUpdate, Log, TEXT("Unmounted Pak: %s"), *PakPath);
+		HU_LOG(nullptr, Log, TEXT("Unmounted Pak: %s"), *PakPath);
 	}
 	else
 	{
-		UE_LOG(LogHotUpdate, Warning, TEXT("Failed to unmount Pak: %s"), *PakPath);
+		HU_LOG(nullptr, Warning, TEXT("Failed to unmount Pak: %s"), *PakPath);
 	}
 
 	return bSuccess;

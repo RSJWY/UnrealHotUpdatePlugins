@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "Widgets/HotUpdatePakViewerPanel.h"
+#include "Widgets/HotUpdatePanelState.h"
 #include "HotUpdateDiffTool.h"
 #include "HotUpdateUtils.h"
 #include "HotUpdateEditor.h"
@@ -141,6 +142,33 @@ void SHotUpdatePakViewerPanel::Construct(const FArguments& InArgs)
 			CreateStatusBar()
 		]
 	];
+
+	// 自动恢复上次浏览的 Pak 文件（文件仍在磁盘上才恢复）
+	FString LastPakPath;
+	HotUpdatePanelState::LoadString(TEXT("HotUpdate.LastUsed.PakViewer"), TEXT("LastPakPath"), LastPakPath);
+	if (!LastPakPath.IsEmpty() && FPaths::FileExists(LastPakPath))
+	{
+		SelectedPakPath = LastPakPath;
+		PakList.Add(MakeShareable(new FString(SelectedPakPath)));
+		if (PakListView.IsValid())
+		{
+			PakListView->RequestListRefresh();
+			// ESelectInfo::Direct 不触发 OnSelectionChanged，避免重复读取 Pak
+			PakListView->SetSelection(PakList[0], ESelectInfo::Direct);
+		}
+		UpdateContentList();
+	}
+}
+
+SHotUpdatePakViewerPanel::~SHotUpdatePakViewerPanel()
+{
+	SaveLastUsedState();
+}
+
+void SHotUpdatePakViewerPanel::SaveLastUsedState() const
+{
+	HotUpdatePanelState::SaveString(TEXT("HotUpdate.LastUsed.PakViewer"), TEXT("LastPakPath"), SelectedPakPath);
+	HotUpdatePanelState::Flush();
 }
 
 TSharedRef<SWidget> SHotUpdatePakViewerPanel::CreateToolBar()
@@ -398,6 +426,7 @@ FReply SHotUpdatePakViewerPanel::OnBrowsePakFile()
 		}
 
 		UpdateContentList();
+		SaveLastUsedState();
 	}
 
 	if (ParentWindow.IsValid())

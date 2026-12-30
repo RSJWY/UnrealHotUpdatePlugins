@@ -133,4 +133,14 @@ private:
 private:
 	/** 刷新版本选择选项 */
 	void RefreshVersionSelectOptions();
+
+	/** 读取/保存上次设置的面板字段 */
+	void LoadLastUsedState();
+	void SaveLastUsedState() const;
+	virtual void SavePanelState() override { SaveLastUsedState(); }
+
+	/** 复选框初始值（与原硬编码默认一致：跳过 Cook=false，增量 Cook/跳过编译=true） */
+	bool bSkipCook = false;
+	bool bIncrementalCook = true;
+	bool bSkipBuild = true;
 };

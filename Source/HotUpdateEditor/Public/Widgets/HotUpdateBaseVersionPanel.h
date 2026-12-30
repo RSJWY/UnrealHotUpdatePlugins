@@ -85,6 +85,11 @@ private:
 	FText GetSelectedPatchChunkStrategyText() const;
 	float GetMaxChunkSizeValue() const;
 
+	/** 读取/保存上次设置的面板字段 */
+	void LoadLastUsedState();
+	void SaveLastUsedState() const;
+	virtual void SavePanelState() override { SaveLastUsedState(); }
+
 private:
 	/** 构建器 */
 	TSharedPtr<FHotUpdateBaseVersionBuilder> Builder;

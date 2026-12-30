@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "Widgets/HotUpdateCustomPackagingPanel.h"
+#include "Widgets/HotUpdatePanelState.h"
 #include "HotUpdateEditorSettings.h"
 #include "HotUpdateEditorStyle.h"
 #include "HotUpdateNotificationHelper.h"
@@ -45,6 +46,11 @@ void SHotUpdateCustomPackagingPanel::Construct(const FArguments& InArgs)
 	// 默认输出目录
 	PackageConfig.OutputDirectory.Path = HotUpdateUtils::GetCustomPackagesRootDir();
 
+	// 自动填充上次设置的值（覆盖默认值）
+	LoadLastUsedState();
+	RefreshUassetList();
+	RefreshNonAssetList();
+
 	ChildSlot
 	[
 		SNew(SSplitter)
@@ -64,6 +70,8 @@ void SHotUpdateCustomPackagingPanel::Construct(const FArguments& InArgs)
 
 SHotUpdateCustomPackagingPanel::~SHotUpdateCustomPackagingPanel()
 {
+	SaveLastUsedState();
+
 	if (CustomPackageBuilder.IsValid())
 	{
 		CustomPackageBuilder->OnProgress.RemoveAll(this);
@@ -157,7 +165,7 @@ TSharedRef<SWidget> SHotUpdateCustomPackagingPanel::CreateBasicSettings()
 			MakeSettingRow(
 				LOCTEXT("PakPriorityLabel", "Pak优先级:"),
 				SAssignNew(PakPrioritySpinBox, SSpinBox<float>)
-				.Value(10)
+				.Value(static_cast<float>(PakPriority))
 				.MinValue(0)
 				.MaxValue(9999)
 				.Delta(1)
@@ -171,7 +179,7 @@ TSharedRef<SWidget> SHotUpdateCustomPackagingPanel::CreateBasicSettings()
 			MakeSettingRow(
 				LOCTEXT("CustomPakNameLabel", "Pak 名称:"),
 				SAssignNew(CustomPakNameTextBox, SEditableTextBox)
-				.Text(FText::FromString(TEXT("CustomPatch_10")))
+				.Text(FText::FromString(CustomPakName))
 				.ToolTipText(LOCTEXT("CustomPakNameTooltip", "自定义输出 Pak 文件名（不含扩展名），默认 CustomPatch_10"))
 			)
 		]
@@ -330,11 +338,12 @@ TSharedRef<SWidget> SHotUpdateCustomPackagingPanel::CreateBasicSettings()
 			+ SWrapBox::Slot()
 			.Padding(0, 2, 12, 2)
 			[
-				SNew(SCheckBox)
-				.IsChecked(PackageConfig.bEnableCompression ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
-				.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState) {
-					PackageConfig.bEnableCompression = (NewState == ECheckBoxState::Checked);
-				})
+					SNew(SCheckBox)
+					.IsChecked(PackageConfig.bEnableCompression ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
+					.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState) {
+						PackageConfig.bEnableCompression = (NewState == ECheckBoxState::Checked);
+						SaveLastUsedState();
+					})
 				[
 					SNew(STextBlock)
 					.Text(LOCTEXT("EnableCompression", "启用压缩"))
@@ -345,7 +354,7 @@ TSharedRef<SWidget> SHotUpdateCustomPackagingPanel::CreateBasicSettings()
 			.Padding(0, 2, 12, 2)
 			[
 				SAssignNew(IncrementalCookCheckBox, SCheckBox)
-				.IsChecked(ECheckBoxState::Checked)
+				.IsChecked(bIncrementalCook ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
 				.ToolTipText(LOCTEXT("IncrementalCookTooltip", "只 Cook 选中的资源，大幅减少 Cook 时间。不勾选则全量 Cook"))
 				[
 					SNew(STextBlock)
@@ -357,7 +366,7 @@ TSharedRef<SWidget> SHotUpdateCustomPackagingPanel::CreateBasicSettings()
 			.Padding(0, 2, 12, 2)
 			[
 				SAssignNew(SkipBuildCheckBox, SCheckBox)
-				.IsChecked(ECheckBoxState::Checked)
+				.IsChecked(bSkipBuild ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
 				.ToolTipText(LOCTEXT("SkipBuildTooltip", "跳过编译步骤"))
 				[
 					SNew(STextBlock)
@@ -703,6 +712,7 @@ FReply SHotUpdateCustomPackagingPanel::OnPackageClicked()
 	}
 
 	UpdatePackageConfigFromUI();
+	SaveLastUsedState();
 
 	// 使用时间戳作为版本号
 	FString VersionStr = FString::Printf(TEXT("custom_%s"), *FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S")));
@@ -955,6 +965,71 @@ void SHotUpdateCustomPackagingPanel::RefreshNonAssetList()
 	{
 		NonAssetListView->RequestListRefresh();
 	}
+}
+
+void SHotUpdateCustomPackagingPanel::LoadLastUsedState()
+{
+	const TCHAR* Section = TEXT("HotUpdate.LastUsed.CustomPackaging");
+
+	HotUpdatePanelState::LoadInt(Section, TEXT("PakPriority"), PakPriority);
+	PakPriority = FMath::Clamp(PakPriority, 0, 9999);
+	HotUpdatePanelState::LoadString(Section, TEXT("CustomPakName"), CustomPakName);
+	HotUpdatePanelState::LoadString(Section, TEXT("OutputDirectory"), PackageConfig.OutputDirectory.Path);
+
+	int32 EnumValue = static_cast<int32>(PackageConfig.Platform);
+	if (HotUpdatePanelState::LoadInt(Section, TEXT("Platform"), EnumValue))
+	{
+		if (TSharedPtr<EHotUpdatePlatform> Option = HotUpdatePanelState::FindMatchingOption(PlatformOptions, static_cast<EHotUpdatePlatform>(EnumValue)))
+		{
+			SelectedPlatform = Option;
+			PackageConfig.Platform = *Option;
+		}
+	}
+
+	EnumValue = static_cast<int32>(PackageConfig.AndroidTextureFormat);
+	if (HotUpdatePanelState::LoadInt(Section, TEXT("AndroidTextureFormat"), EnumValue))
+	{
+		if (TSharedPtr<EHotUpdateAndroidTextureFormat> Option = HotUpdatePanelState::FindMatchingOption(AndroidTextureFormatOptions, static_cast<EHotUpdateAndroidTextureFormat>(EnumValue)))
+		{
+			SelectedAndroidTextureFormat = Option;
+			PackageConfig.AndroidTextureFormat = *Option;
+		}
+	}
+
+	EnumValue = static_cast<int32>(PackageConfig.OutputFormat);
+	if (HotUpdatePanelState::LoadInt(Section, TEXT("OutputFormat"), EnumValue))
+	{
+		PackageConfig.OutputFormat = static_cast<EHotUpdateOutputFormat>(FMath::Clamp(EnumValue, 0, static_cast<int32>(EHotUpdateOutputFormat::IoStore)));
+	}
+
+	HotUpdatePanelState::LoadBool(Section, TEXT("bEnableCompression"), PackageConfig.bEnableCompression);
+	HotUpdatePanelState::LoadBool(Section, TEXT("bIncrementalCook"), bIncrementalCook);
+	HotUpdatePanelState::LoadBool(Section, TEXT("bSkipBuild"), bSkipBuild);
+
+	HotUpdatePanelState::LoadStringArray(Section, TEXT("UassetFilePaths"), UassetFilePaths);
+	HotUpdatePanelState::LoadStringArray(Section, TEXT("NonAssetFilePaths"), NonAssetFilePaths);
+}
+
+void SHotUpdateCustomPackagingPanel::SaveLastUsedState() const
+{
+	const TCHAR* Section = TEXT("HotUpdate.LastUsed.CustomPackaging");
+
+	HotUpdatePanelState::SaveInt(Section, TEXT("PakPriority"), PakPrioritySpinBox.IsValid() ? FMath::RoundToInt(PakPrioritySpinBox->GetValue()) : PakPriority);
+	const FString PakName = CustomPakNameTextBox.IsValid() ? CustomPakNameTextBox->GetText().ToString() : CustomPakName;
+	HotUpdatePanelState::SaveString(Section, TEXT("CustomPakName"), PakName);
+	HotUpdatePanelState::SaveString(Section, TEXT("OutputDirectory"), OutputDirTextBox.IsValid() ? OutputDirTextBox->GetText().ToString() : PackageConfig.OutputDirectory.Path);
+
+	HotUpdatePanelState::SaveInt(Section, TEXT("Platform"), static_cast<int32>(SelectedPlatform.IsValid() ? *SelectedPlatform : PackageConfig.Platform));
+	HotUpdatePanelState::SaveInt(Section, TEXT("AndroidTextureFormat"), static_cast<int32>(SelectedAndroidTextureFormat.IsValid() ? *SelectedAndroidTextureFormat : PackageConfig.AndroidTextureFormat));
+	HotUpdatePanelState::SaveInt(Section, TEXT("OutputFormat"), static_cast<int32>(PackageConfig.OutputFormat));
+	HotUpdatePanelState::SaveBool(Section, TEXT("bEnableCompression"), PackageConfig.bEnableCompression);
+	HotUpdatePanelState::SaveBool(Section, TEXT("bIncrementalCook"), IncrementalCookCheckBox.IsValid() ? IncrementalCookCheckBox->IsChecked() : bIncrementalCook);
+	HotUpdatePanelState::SaveBool(Section, TEXT("bSkipBuild"), SkipBuildCheckBox.IsValid() ? SkipBuildCheckBox->IsChecked() : bSkipBuild);
+
+	HotUpdatePanelState::SaveStringArray(Section, TEXT("UassetFilePaths"), UassetFilePaths);
+	HotUpdatePanelState::SaveStringArray(Section, TEXT("NonAssetFilePaths"), NonAssetFilePaths);
+
+	HotUpdatePanelState::Flush();
 }
 
 // ===== 平台选择 =====

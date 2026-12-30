@@ -9,7 +9,7 @@
 
 UHotUpdateAssetManager::UHotUpdateAssetManager()
 {
-	UE_LOG(LogHotUpdate, Log, TEXT("UHotUpdateAssetManager constructed"));
+	HU_LOG(this, Log, TEXT("UHotUpdateAssetManager constructed"));
 }
 
 #if WITH_EDITOR
@@ -84,7 +84,7 @@ TMap<int32, FAssetManagerChunkInfo> UHotUpdateAssetManager::BuildChunkMap(const 
 					}
 				}
 
-				UE_LOG(LogHotUpdate, Log, TEXT("BuildChunkMap: MinimalPackage Enabled=%s, ChunkMapping=%d"),
+				HU_LOG(this, Log, TEXT("BuildChunkMap: MinimalPackage Enabled=%s, ChunkMapping=%d"),
 					bMinimalPackageEnabled ? TEXT("True") : TEXT("False"),
 					ChunkMapping.Num());
 			}
