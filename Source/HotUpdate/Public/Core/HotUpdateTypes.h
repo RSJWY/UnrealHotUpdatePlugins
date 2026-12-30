@@ -46,7 +46,8 @@ enum class EHotUpdateError : uint8
 	InvalidVersion      UMETA(DisplayName = "Invalid Version"),
 	DownloadFailed      UMETA(DisplayName = "Download Failed"),
 	VerificationFailed  UMETA(DisplayName = "Verification Failed"),
-	LocalSourceError    UMETA(DisplayName = "Local Source Error")
+	LocalSourceError    UMETA(DisplayName = "Local Source Error"),
+	InstallFailed       UMETA(DisplayName = "Install Failed")
 };
 
 /**

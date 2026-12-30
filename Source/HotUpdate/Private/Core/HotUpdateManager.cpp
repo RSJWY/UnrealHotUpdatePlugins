@@ -26,15 +26,17 @@ namespace
 	/// 启动自动检查的延迟秒数（留出首帧地图与 Widget 初始化时间）
 	constexpr float AutoCheckDelaySeconds = 1.0f;
 
-	FString GetVersionRequestError(const FHttpResponsePtr& Response, bool bRequestSucceeded)
+	FString GetVersionRequestError(const FHttpRequestPtr& Request, const FHttpResponsePtr& Response, bool bRequestSucceeded)
 	{
 		if (!bRequestSucceeded || !Response.IsValid())
 		{
-			return TEXT("Network request failed");
+			return Request.IsValid()
+				? FString::Printf(TEXT("网络请求失败 (%s)"), LexToString(Request->GetFailureReason()))
+				: TEXT("网络请求失败");
 		}
 
 		const int32 Status = Response->GetResponseCode();
-		return EHttpResponseCodes::IsOk(Status) ? FString() : FString::Printf(TEXT("Unexpected HTTP status: %d"), Status);
+		return EHttpResponseCodes::IsOk(Status) ? FString() : FString::Printf(TEXT("服务器返回 HTTP %d"), Status);
 	}
 
 	struct FLocalCopyTask
@@ -440,11 +442,8 @@ bool UHotUpdateManager::ApplyUpdate()
 
 	// 验证已下载文件的完整性
 	FString FailureReason;
-	bool bSuccess = VerifyDownloadedFiles();
-	if (!bSuccess)
-	{
-		FailureReason = TEXT("热更文件校验失败（缺失或哈希不匹配）");
-	}
+	bool bSuccess = VerifyDownloadedFiles(FailureReason);
+	const EHotUpdateError FailureType = bSuccess ? EHotUpdateError::InstallFailed : EHotUpdateError::VerificationFailed;
 
 	// 按 Manifest 中的容器列表挂载
 	if (bSuccess && PakManager)
@@ -453,7 +452,8 @@ bool UHotUpdateManager::ApplyUpdate()
 		if (MountedCount != CachedServerManifest.Containers.Num())
 		{
 			bSuccess = false;
-			FailureReason = TEXT("挂载热更 Pak/IoStore 失败");
+			FailureReason = FString::Printf(TEXT("Pak/IoStore 挂载不完整，已挂载 %d / %d 个补丁包。"),
+				MountedCount, CachedServerManifest.Containers.Num());
 			UE_LOG(LogHotUpdate, Error, TEXT("Failed to mount all manifest containers"));
 		}
 	}
@@ -461,16 +461,16 @@ bool UHotUpdateManager::ApplyUpdate()
 	if (bSuccess)
 	{
 		// 更新本地版本、保存 Manifest、清理旧版本
-		CurrentVersion = LatestVersion;
 		if (VersionStorage)
 		{
-			bSuccess = VersionStorage->SaveLocalVersion(CurrentVersion);
+			bSuccess = VersionStorage->SaveLocalVersion(LatestVersion);
 			// 保存完整的服务器 Manifest 到本地缓存（用于下次增量下载对比）
 			bSuccess = VersionStorage->SaveLocalManifest(CachedServerManifest) && bSuccess;
 		}
 
 		if (bSuccess)
 		{
+			CurrentVersion = LatestVersion;
 			// 清理旧版本
 			CleanupOldVersions();
 
@@ -486,6 +486,8 @@ bool UHotUpdateManager::ApplyUpdate()
 
 	if (!bSuccess)
 	{
+		VersionCheckResult.ErrorCode = FailureType;
+		VersionCheckResult.ErrorMessage = FailureReason;
 		SetState(EHotUpdateState::Failed);
 		UE_LOG(LogHotUpdate, Error, TEXT("ApplyUpdate failed: %s"), *FailureReason);
 	}
@@ -577,7 +579,7 @@ void UHotUpdateManager::SetState(EHotUpdateState NewState)
 	}
 }
 
-bool UHotUpdateManager::VerifyDownloadedFiles()
+bool UHotUpdateManager::VerifyDownloadedFiles(FString& OutFailureReason)
 {
 	const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
 	FString BaseSaveDir = Settings->GetLocalPakFullPath();
@@ -592,6 +594,10 @@ bool UHotUpdateManager::VerifyDownloadedFiles()
 		if (!PlatformFile.FileExists(*FilePath))
 		{
 			UE_LOG(LogHotUpdate, Error, TEXT("File missing: %s"), *FilePath);
+			if (FailedCount == 0)
+			{
+				OutFailureReason = FString::Printf(TEXT("缺少补丁文件：%s"), *FilePath);
+			}
 			return false;
 		}
 
@@ -602,6 +608,11 @@ bool UHotUpdateManager::VerifyDownloadedFiles()
 			{
 				UE_LOG(LogHotUpdate, Error, TEXT("File size mismatch: %s (expected: %lld, actual: %lld)"),
 					*FilePath, ExpectedSize, ActualSize);
+				if (FailedCount == 0)
+				{
+					OutFailureReason = FString::Printf(TEXT("文件大小不符（预期 %lld 字节，实际 %lld 字节）：%s"),
+						ExpectedSize, ActualSize, *FilePath);
+				}
 				return false;
 			}
 		}
@@ -613,6 +624,10 @@ bool UHotUpdateManager::VerifyDownloadedFiles()
 			{
 				UE_LOG(LogHotUpdate, Error, TEXT("File hash mismatch: %s (expected: %s, actual: %s)"),
 					*FilePath, *ExpectedHash, *ActualHash);
+				if (FailedCount == 0)
+				{
+					OutFailureReason = FString::Printf(TEXT("文件哈希不匹配：%s"), *FilePath);
+				}
 				return false;
 			}
 		}
@@ -1404,11 +1419,11 @@ void UHotUpdateManager::StepFetchLatest(FControlFlowNodeRef FlowHandle)
 
 void UHotUpdateManager::OnLatestResponse(TSharedPtr<IHttpRequest> Request, TSharedPtr<IHttpResponse> Response, bool bSuccess)
 {
-	const FString RequestError = GetVersionRequestError(Response, bSuccess);
+	const FString RequestError = GetVersionRequestError(Request, Response, bSuccess);
 	if (!RequestError.IsEmpty())
 	{
 		UE_LOG(LogHotUpdate, Error, TEXT("Flow: Latest version fetch failed: %s"), *RequestError);
-		FailFlowAndNotify(EHotUpdateError::NetworkError, RequestError, FlowContext.LatestFlowHandle);
+		FailFlowAndNotify(EHotUpdateError::NetworkError, TEXT("版本入口请求失败：") + RequestError, FlowContext.LatestFlowHandle);
 		return;
 	}
 
@@ -1512,11 +1527,11 @@ void UHotUpdateManager::StepFetchManifest(FControlFlowNodeRef FlowHandle)
 
 void UHotUpdateManager::OnManifestResponse(TSharedPtr<IHttpRequest> Request, TSharedPtr<IHttpResponse> Response, bool bSuccess)
 {
-	const FString RequestError = GetVersionRequestError(Response, bSuccess);
+	const FString RequestError = GetVersionRequestError(Request, Response, bSuccess);
 	if (!RequestError.IsEmpty())
 	{
 		UE_LOG(LogHotUpdate, Error, TEXT("Flow: Manifest fetch failed: %s"), *RequestError);
-		FailFlowAndNotify(EHotUpdateError::NetworkError, RequestError, FlowContext.ManifestFlowHandle);
+		FailFlowAndNotify(EHotUpdateError::NetworkError, TEXT("补丁清单请求失败：") + RequestError, FlowContext.ManifestFlowHandle);
 		return;
 	}
 

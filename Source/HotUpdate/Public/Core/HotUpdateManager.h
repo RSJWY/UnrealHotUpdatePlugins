@@ -130,7 +130,7 @@ protected:
 	void SetState(EHotUpdateState NewState);
 
 	/// 验证下载文件
-	bool VerifyDownloadedFiles();
+	bool VerifyDownloadedFiles(FString& OutFailureReason);
 
 	/// 清理旧版本
 	void CleanupOldVersions() const;

@@ -9,6 +9,7 @@
 
 class UButton;
 class UProgressBar;
+class UScrollBox;
 class UTextBlock;
 class UHotUpdateManager;
 
@@ -35,6 +36,8 @@ public:
 	void EnterTargetMap();
 
 private:
+	friend class FHotUpdateLauncherErrorTest;
+
 	void BuildLayout();
 
 	UFUNCTION()
@@ -44,7 +47,7 @@ private:
 	void HandleDownloadProgress(const FHotUpdateProgress& Progress);
 
 	UFUNCTION()
-	void HandleApplyComplete(bool bSuccess, const FString& ErrorMessage);
+	void HandleCopyClicked();
 
 	UFUNCTION()
 	void HandleRetryClicked();
@@ -77,6 +80,24 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTextBlock> DetailText;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UScrollBox> DetailsScroll;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> ErrorText;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> SourceText;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> ChangesText;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UButton> CopyButton;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> CopyButtonText;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UProgressBar> ProgressBar;

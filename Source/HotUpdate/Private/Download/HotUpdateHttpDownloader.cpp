@@ -29,6 +29,7 @@ struct UHotUpdateHttpDownloader::FDownloadTask
 	bool bSuccess;
 	int32 RetryCount;        // 当前重试次数
 	EHotUpdateError ErrorType; // 错误类型
+	FString FailureReason;
 
 	// 流式写入（HTTP 线程写入，需锁保护）
 	TUniquePtr<FArchive> FileWriter;
@@ -109,6 +110,7 @@ void UHotUpdateHttpDownloader::StartDownload()
 
 	bIsDownloading = true;
 	bIsPaused = false;
+	CompletedTasks.Reset();
 	LastProgressUpdateTime = FPlatformTime::Seconds();
 	LastDownloadedBytes = 0;
 
@@ -218,27 +220,6 @@ void UHotUpdateHttpDownloader::ProcessNextTask()
 
 	FScopeLock Lock(&TaskQueueLock);
 
-	// 检查是否所有任务完成
-	if (PendingTasks.Num() == 0 && ActiveTasks.Num() == 0)
-	{
-		bIsDownloading = false;
-
-		// 检查是否所有任务成功
-		bool bAllSuccess = true;
-		for (const TSharedPtr<FDownloadTask>& Task : CompletedTasks)
-		{
-			if (!Task->bSuccess)
-			{
-				bAllSuccess = false;
-				break;
-			}
-		}
-
-		UE_LOG(LogHotUpdate, Log, TEXT("Download complete. Success: %s"), bAllSuccess ? TEXT("true") : TEXT("false"));
-		OnComplete.Broadcast(bAllSuccess, bAllSuccess ? TEXT("") : TEXT("Some files failed to download"));
-		return;
-	}
-
 	// 启动新任务（不超过最大并发数）
 	while (ActiveRequests.Num() < MaxConcurrentDownloads && PendingTasks.Num() > 0)
 	{
@@ -272,6 +253,7 @@ void UHotUpdateHttpDownloader::ProcessNextTask()
 		if (!Task->FileWriter.IsValid())
 		{
 			UE_LOG(LogHotUpdate, Error, TEXT("Failed to create file writer for: %s"), *Task->TempPath);
+			Task->FailureReason = TEXT("无法创建下载临时文件");
 			Task->bIsCompleted = true;
 			Task->bSuccess = false;
 			Task->ErrorType = EHotUpdateError::DownloadFailed;
@@ -311,6 +293,23 @@ void UHotUpdateHttpDownloader::ProcessNextTask()
 		UE_LOG(LogHotUpdate, Verbose, TEXT("Starting download: %s"), *Task->Url);
 		Request->ProcessRequest();
 	}
+
+	// 创建写入器可能同步失败，等待重试的任务也不在活跃队列中。
+	if (bIsDownloading && CompletedTasks.Num() == CurrentProgress.TotalFiles)
+	{
+		bIsDownloading = false;
+		FString ErrorMessage;
+		for (const TSharedPtr<FDownloadTask>& Task : CompletedTasks)
+		{
+			if (!Task->bSuccess)
+			{
+				ErrorMessage = FString::Printf(TEXT("%s：%s"), *Task->FailureReason, *Task->SavePath);
+				break;
+			}
+		}
+		UE_LOG(LogHotUpdate, Log, TEXT("Download complete. Success: %s"), ErrorMessage.IsEmpty() ? TEXT("true") : TEXT("false"));
+		OnComplete.Broadcast(ErrorMessage.IsEmpty(), ErrorMessage);
+	}
 }
 
 void UHotUpdateHttpDownloader::HandleRequestComplete(TSharedPtr<IHttpRequest> Request, TSharedPtr<IHttpResponse> Response, bool bSuccess, TSharedPtr<FDownloadTask> Task)
@@ -345,6 +344,7 @@ void UHotUpdateHttpDownloader::HandleRequestComplete(TSharedPtr<IHttpRequest> Re
 	auto HandleFailureAndMaybeReturn = [&](const TCHAR* Reason) -> bool
 	{
 		UE_LOG(LogHotUpdate, Warning, TEXT("HTTP request %s for: %s"), Reason, *Task->Url);
+		Task->FailureReason = Reason;
 		bool bHandled = false;
 		HandleTaskFailure(Task, bHandled);
 		if (bHandled && Task->bIsCompleted)
@@ -361,7 +361,7 @@ void UHotUpdateHttpDownloader::HandleRequestComplete(TSharedPtr<IHttpRequest> Re
 	// 检查响应状态
 	if (!bSuccess || !Response.IsValid())
 	{
-		HandleFailureAndMaybeReturn(TEXT("failed"));
+		HandleFailureAndMaybeReturn(*FString::Printf(TEXT("网络请求失败 (%s)"), LexToString(Request->GetFailureReason())));
 		return;
 	}
 
@@ -371,7 +371,7 @@ void UHotUpdateHttpDownloader::HandleRequestComplete(TSharedPtr<IHttpRequest> Re
 
 	if (!bIsPartialContent && !bIsFullContent)
 	{
-		if (HandleFailureAndMaybeReturn(*FString::Printf(TEXT("returned HTTP %d"), ResponseCode)))
+		if (HandleFailureAndMaybeReturn(*FString::Printf(TEXT("服务器返回 HTTP %d"), ResponseCode)))
 		{
 			return;
 		}
@@ -381,7 +381,7 @@ void UHotUpdateHttpDownloader::HandleRequestComplete(TSharedPtr<IHttpRequest> Re
 	int64 DataSize = 0;
 	if (!SaveResponseToFile(Task, Response, bIsPartialContent, DataSize))
 	{
-		if (HandleFailureAndMaybeReturn(TEXT("save failed")))
+		if (HandleFailureAndMaybeReturn(TEXT("保存补丁文件失败")))
 		{
 			return;
 		}
@@ -390,7 +390,8 @@ void UHotUpdateHttpDownloader::HandleRequestComplete(TSharedPtr<IHttpRequest> Re
 	// 校验 Hash + 重命名
 	if (!VerifyAndFinalizeTask(Task, DataSize))
 	{
-		if (HandleFailureAndMaybeReturn(TEXT("verification failed")))
+		if (HandleFailureAndMaybeReturn(Task->ErrorType == EHotUpdateError::VerificationFailed
+			? TEXT("文件哈希不匹配") : TEXT("无法将临时文件移至目标位置")))
 		{
 			return;
 		}
@@ -474,6 +475,7 @@ bool UHotUpdateHttpDownloader::VerifyAndFinalizeTask(TSharedPtr<FDownloadTask> T
 	if (!PlatformFile.MoveFile(*Task->SavePath, *Task->TempPath))
 	{
 		UE_LOG(LogHotUpdate, Error, TEXT("Failed to move temp file to final location: %s"), *Task->SavePath);
+		Task->ErrorType = EHotUpdateError::DownloadFailed;
 		return false;
 	}
 
@@ -514,8 +516,6 @@ void UHotUpdateHttpDownloader::HandleTaskFailure(TSharedPtr<FDownloadTask> Task,
 			Task->bIsCompleted = true;
 			Task->bSuccess = false;
 			Task->ErrorType = EHotUpdateError::DownloadFailed;
-			CompletedTasks.Add(Task);
-			OnFileComplete.Broadcast(Task->SavePath, false, Task->ErrorType);
 		}
 
 		bOutHandled = true;

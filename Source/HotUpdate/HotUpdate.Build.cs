@@ -23,6 +23,7 @@ public class HotUpdate : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"Projects",
+			"ApplicationCore",
 			"HTTP",
 			"PakFile",
 			"AssetRegistry",

@@ -15,6 +15,7 @@
 #include "Components/SafeZone.h"
 #include "Components/ScaleBox.h"
 #include "Components/ScaleBoxSlot.h"
+#include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
@@ -24,6 +25,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "HAL/PlatformApplicationMisc.h"
 #include "HotUpdate.h"
 #include "Kismet/GameplayStatics.h"
 #include "Styling/CoreStyle.h"
@@ -92,6 +94,42 @@ namespace
 	{
 		return FText::AsMemory(static_cast<uint64>(FMath::Max<int64>(0, Bytes)));
 	}
+
+	UTextBlock* AddWrappedText(UWidgetTree& Tree, UVerticalBox& Column, int32 Size, const FLinearColor& Color, float TopPadding)
+	{
+		UTextBlock* Block = MakeText(Tree, FText::GetEmpty(), Size, Color);
+		Block->SetAutoWrapText(true);
+		Block->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
+		Column.AddChildToVerticalBox(Block)->SetPadding(FMargin(0.0f, TopPadding, 0.0f, 0.0f));
+		return Block;
+	}
+
+	// 只展示入口路径，不将 URL 中的签名参数或用户凭据带入剪贴板。
+	FString DisplayUrl(FString Url)
+	{
+		int32 Index;
+		if (Url.FindChar(TEXT('?'), Index))
+		{
+			Url.LeftInline(Index);
+		}
+		if (Url.FindChar(TEXT('#'), Index))
+		{
+			Url.LeftInline(Index);
+		}
+		const int32 SchemeEnd = Url.Find(TEXT("://"));
+		if (SchemeEnd == INDEX_NONE)
+		{
+			return FString();
+		}
+		const int32 HostStart = SchemeEnd + 3;
+		const int32 PathStart = Url.Find(TEXT("/"), ESearchCase::CaseSensitive, ESearchDir::FromStart, HostStart);
+		const FString Authority = PathStart == INDEX_NONE ? Url : Url.Left(PathStart);
+		if (Authority.FindLastChar(TEXT('@'), Index) && Index >= HostStart)
+		{
+			Url.RemoveAt(HostStart, Index - HostStart + 1);
+		}
+		return Url;
+	}
 }
 
 TSharedRef<SWidget> UHotUpdateStartWidget::RebuildWidget()
@@ -130,7 +168,8 @@ void UHotUpdateStartWidget::BuildLayout()
 	ScaleSlot->SetPadding(FMargin(24.0f, 18.0f));
 
 	USizeBox* Frame = Tree.ConstructWidget<USizeBox>();
-	Frame->SetWidthOverride(844.0f);
+	Frame->SetWidthOverride(908.0f);
+	Frame->SetHeightOverride(460.0f);
 	UScaleBoxSlot* FrameSlot = CastChecked<UScaleBoxSlot>(Scale->AddChild(Frame));
 	FrameSlot->SetHorizontalAlignment(HAlign_Center);
 	FrameSlot->SetVerticalAlignment(VAlign_Center);
@@ -141,12 +180,14 @@ void UHotUpdateStartWidget::BuildLayout()
 	Card->SetContent(Columns);
 
 	USizeBox* SidebarSize = Tree.ConstructWidget<USizeBox>();
-	SidebarSize->SetWidthOverride(218.0f);
+	SidebarSize->SetWidthOverride(228.0f);
 	Columns->AddChildToHorizontalBox(SidebarSize);
 	UBorder* Sidebar = MakePanel(Tree, SidebarColor, 12.0f, FMargin(24.0f, 30.0f));
 	SidebarSize->AddChild(Sidebar);
 	UVerticalBox* Versions = Tree.ConstructWidget<UVerticalBox>();
-	Sidebar->SetContent(Versions);
+	UScrollBox* VersionScroll = Tree.ConstructWidget<UScrollBox>();
+	Sidebar->SetContent(VersionScroll);
+	VersionScroll->AddChild(Versions);
 
 	Versions->AddChildToVerticalBox(MakeText(Tree, LOCTEXT("UpdateSource", "更新来源"), 13, MutedColor));
 	ModeText = MakeText(Tree, FText::GetEmpty(), 22, AccentColor, true);
@@ -160,11 +201,16 @@ void UHotUpdateStartWidget::BuildLayout()
 	Versions->AddChildToVerticalBox(MakeText(Tree, LOCTEXT("InstalledVersion", "已安装版本"), 13, MutedColor));
 	CurrentVersionText = MakeText(Tree, FText::GetEmpty(), 18, TextColor, true);
 	CurrentVersionText->SetAutoWrapText(true);
+	CurrentVersionText->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
 	Versions->AddChildToVerticalBox(CurrentVersionText)->SetPadding(FMargin(0.0f, 4.0f, 0.0f, 18.0f));
 	Versions->AddChildToVerticalBox(MakeText(Tree, LOCTEXT("LatestVersion", "可用版本"), 13, MutedColor));
 	LatestVersionText = MakeText(Tree, FText::GetEmpty(), 18, TextColor, true);
 	LatestVersionText->SetAutoWrapText(true);
+	LatestVersionText->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
 	Versions->AddChildToVerticalBox(LatestVersionText)->SetPadding(FMargin(0.0f, 4.0f, 0.0f, 0.0f));
+	Versions->AddChildToVerticalBox(MakeText(Tree, LOCTEXT("Platform", "运行平台"), 13, MutedColor))
+		->SetPadding(FMargin(0.0f, 18.0f, 0.0f, 4.0f));
+	Versions->AddChildToVerticalBox(MakeText(Tree, FText::FromString(FPlatformProperties::PlatformName()), 18, TextColor, true));
 
 	UVerticalBox* Main = Tree.ConstructWidget<UVerticalBox>();
 	UHorizontalBoxSlot* MainSlot = Columns->AddChildToHorizontalBox(Main);
@@ -172,20 +218,20 @@ void UHotUpdateStartWidget::BuildLayout()
 	MainSlot->SetPadding(FMargin(28.0f, 24.0f, 24.0f, 18.0f));
 	Main->AddChildToVerticalBox(MakeText(Tree, LOCTEXT("Title", "游戏更新"), 32, TextColor, true));
 
-	USizeBox* StatusSize = Tree.ConstructWidget<USizeBox>();
-	StatusSize->SetMinDesiredHeight(142.0f);
-	Main->AddChildToVerticalBox(StatusSize)->SetPadding(FMargin(0.0f, 22.0f, 0.0f, 24.0f));
 	UBorder* Status = MakePanel(Tree, StatusBackground, 12.0f, FMargin(20.0f, 17.0f));
-	StatusSize->AddChild(Status);
+	UVerticalBoxSlot* StatusSlot = Main->AddChildToVerticalBox(Status);
+	StatusSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+	StatusSlot->SetPadding(FMargin(0.0f, 16.0f, 0.0f, 18.0f));
+	DetailsScroll = Tree.ConstructWidget<UScrollBox>();
+	Status->SetContent(DetailsScroll);
 	UVerticalBox* StatusContent = Tree.ConstructWidget<UVerticalBox>();
-	Status->SetContent(StatusContent);
+	DetailsScroll->AddChild(StatusContent);
 
 	StatusText = MakeText(Tree, FText::GetEmpty(), 20, AccentColor, true);
+	StatusText->SetAutoWrapText(true);
 	StatusContent->AddChildToVerticalBox(StatusText);
-	DetailText = MakeText(Tree, FText::GetEmpty(), 14, MutedColor);
-	DetailText->SetAutoWrapText(true);
-	DetailText->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
-	StatusContent->AddChildToVerticalBox(DetailText)->SetPadding(FMargin(0.0f, 8.0f, 0.0f, 0.0f));
+	ErrorText = AddWrappedText(Tree, *StatusContent, 14, TextColor, 10.0f);
+	DetailText = AddWrappedText(Tree, *StatusContent, 14, MutedColor, 8.0f);
 
 	ProgressBar = Tree.ConstructWidget<UProgressBar>();
 	FProgressBarStyle ProgressStyle;
@@ -200,6 +246,13 @@ void UHotUpdateStartWidget::BuildLayout()
 	ProgressSize->SetHeightOverride(8.0f);
 	ProgressSize->AddChild(ProgressBar);
 	StatusContent->AddChildToVerticalBox(ProgressSize)->SetPadding(FMargin(0.0f, 14.0f, 0.0f, 0.0f));
+	ChangesText = AddWrappedText(Tree, *StatusContent, 14, TextColor, 14.0f);
+
+	USizeBox* SourceDivider = Tree.ConstructWidget<USizeBox>();
+	SourceDivider->SetHeightOverride(1.0f);
+	SourceDivider->AddChild(MakePanel(Tree, OutlineColor, 0.0f, FMargin(0.0f), 0.0f));
+	StatusContent->AddChildToVerticalBox(SourceDivider)->SetPadding(FMargin(0.0f, 18.0f, 0.0f, 0.0f));
+	SourceText = AddWrappedText(Tree, *StatusContent, 13, MutedColor, 12.0f);
 
 	UHorizontalBox* Actions = Tree.ConstructWidget<UHorizontalBox>();
 	USizeBox* ActionsSize = Tree.ConstructWidget<USizeBox>();
@@ -207,6 +260,8 @@ void UHotUpdateStartWidget::BuildLayout()
 	ActionsSize->AddChild(Actions);
 	UVerticalBoxSlot* ActionsSlot = Main->AddChildToVerticalBox(ActionsSize);
 	ActionsSlot->SetHorizontalAlignment(HAlign_Right);
+	CopyButtonText = MakeText(Tree, FText::GetEmpty(), 15, TextColor, true);
+	CopyButton = MakeAction(Tree, *Actions, *CopyButtonText, false);
 	UTextBlock* EnterLabel = MakeText(Tree, LOCTEXT("EnterGame", "进入游戏"), 15, TextColor, true);
 	EnterButton = MakeAction(Tree, *Actions, *EnterLabel, false);
 	CheckButtonText = MakeText(Tree, LOCTEXT("CheckUpdates", "检查更新"), 15, BackgroundColor, true);
@@ -223,6 +278,7 @@ void UHotUpdateStartWidget::NativeConstruct()
 		return;
 	}
 
+	CopyButton->OnClicked.AddUniqueDynamic(this, &UHotUpdateStartWidget::HandleCopyClicked);
 	RetryButton->OnClicked.AddUniqueDynamic(this, &UHotUpdateStartWidget::HandleRetryClicked);
 	DownloadButton->OnClicked.AddUniqueDynamic(this, &UHotUpdateStartWidget::HandleDownloadClicked);
 	EnterButton->OnClicked.AddUniqueDynamic(this, &UHotUpdateStartWidget::HandleEnterClicked);
@@ -240,7 +296,6 @@ void UHotUpdateStartWidget::NativeConstruct()
 
 	HotUpdateManager->OnStateChanged.AddUniqueDynamic(this, &UHotUpdateStartWidget::HandleStateChanged);
 	HotUpdateManager->OnDownloadProgress.AddUniqueDynamic(this, &UHotUpdateStartWidget::HandleDownloadProgress);
-	HotUpdateManager->OnApplyComplete.AddUniqueDynamic(this, &UHotUpdateStartWidget::HandleApplyComplete);
 
 	HandleStateChanged(HotUpdateManager->GetCurrentState());
 }
@@ -255,11 +310,11 @@ void UHotUpdateStartWidget::NativeDestruct()
 	{
 		HotUpdateManager->OnStateChanged.RemoveDynamic(this, &UHotUpdateStartWidget::HandleStateChanged);
 		HotUpdateManager->OnDownloadProgress.RemoveDynamic(this, &UHotUpdateStartWidget::HandleDownloadProgress);
-		HotUpdateManager->OnApplyComplete.RemoveDynamic(this, &UHotUpdateStartWidget::HandleApplyComplete);
 		HotUpdateManager = nullptr;
 	}
 	if (RetryButton)
 	{
+		CopyButton->OnClicked.RemoveDynamic(this, &UHotUpdateStartWidget::HandleCopyClicked);
 		RetryButton->OnClicked.RemoveDynamic(this, &UHotUpdateStartWidget::HandleRetryClicked);
 		DownloadButton->OnClicked.RemoveDynamic(this, &UHotUpdateStartWidget::HandleDownloadClicked);
 		EnterButton->OnClicked.RemoveDynamic(this, &UHotUpdateStartWidget::HandleEnterClicked);
@@ -273,6 +328,18 @@ void UHotUpdateStartWidget::HandleStateChanged(EHotUpdateState NewState)
 	const bool bLocal = HotUpdateManager->GetUpdateMode() == EHotUpdateMode::Local;
 	const UHotUpdateSettings& Settings = *UHotUpdateSettings::Get();
 	const FHotUpdateVersionCheckResult& Result = HotUpdateManager->GetVersionCheckResult();
+	const FString Source = bLocal ? Settings.GetLocalSourceFullPath() : DisplayUrl(Settings.ManifestUrl);
+	SourceText->SetText(FText::Format(bLocal ? LOCTEXT("SourceFolder", "本地目录\n{0}") : LOCTEXT("SourceUrl", "版本入口\n{0}"),
+		Source.IsEmpty() ? LOCTEXT("NoSource", "未配置有效地址") : FText::FromString(Source)));
+
+	const bool bShowChanges = Result.bHasUpdate && Result.LatestVersion.bIsValid;
+	ChangesText->SetVisibility(bShowChanges ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	if (bShowChanges)
+	{
+		ChangesText->SetText(FText::Format(LOCTEXT("Changes", "补丁包变更    新增 {0}    修改 {1}    删除 {2}    跳过 {3}"),
+			FText::AsNumber(Result.AddedContainerCount), FText::AsNumber(Result.ModifiedContainerCount),
+			FText::AsNumber(Result.DeletedContainerCount), FText::AsNumber(Result.SkippedContainerCount)));
+	}
 
 	switch (NewState)
 	{
@@ -283,21 +350,26 @@ void UHotUpdateStartWidget::HandleStateChanged(EHotUpdateState NewState)
 		}
 		else
 		{
-			ShowStatus(LOCTEXT("ReadyToCheck", "准备检查更新"), FText::GetEmpty(), AccentColor);
+			ShowStatus(LOCTEXT("ReadyToCheck", "准备检查更新"),
+				Settings.bAutoCheckOnStartup ? LOCTEXT("AutoCheck", "即将自动检查可用版本。") :
+				LOCTEXT("ManualCheck", "点击“检查更新”查看可用版本和补丁大小。"), AccentColor);
 			CheckButtonText->SetText(LOCTEXT("CheckUpdates", "检查更新"));
 			ShowActions(RetryButton, !Settings.bAutoCheckOnStartup);
 		}
 		break;
 	case EHotUpdateState::CheckingVersion:
 		ShowStatus(bLocal ? LOCTEXT("CheckingLocal", "正在检查本地更新") : LOCTEXT("CheckingOnline", "正在检查服务器版本"),
-			FText::GetEmpty(), AccentColor, true);
+			LOCTEXT("CheckingDetail", "正在读取版本信息并比对本地补丁。"), AccentColor, true);
 		ProgressBar->SetIsMarquee(true);
 		ShowActions(nullptr, false);
 		break;
 	case EHotUpdateState::UpdateAvailable:
-		ShowStatus(LOCTEXT("NewVersion", "发现可用更新"), FText::Format(LOCTEXT("UpdateSize", "{0} 个补丁包 · {1}"),
-			FText::AsNumber(Result.UpdateContainers.Num()), FormatSize(Result.IncrementalDownloadSize)), AccentColor);
-		DownloadButtonText->SetText(bLocal ? LOCTEXT("InstallLocal", "安装本地更新") : LOCTEXT("DownloadUpdate", "下载更新"));
+		ShowStatus(LOCTEXT("NewVersion", "发现可用更新"), Result.UpdateContainers.IsEmpty()
+			? LOCTEXT("MetadataOnly", "仅更新版本信息，无需传输补丁文件。")
+			: FText::Format(LOCTEXT("UpdateSize", "{0} 个补丁包 · {1}"),
+				FText::AsNumber(Result.UpdateContainers.Num()), FormatSize(Result.IncrementalDownloadSize)), AccentColor);
+		DownloadButtonText->SetText(Result.UpdateContainers.IsEmpty() ? LOCTEXT("ApplyVersion", "应用更新") :
+			(bLocal ? LOCTEXT("InstallLocal", "安装本地更新") : LOCTEXT("DownloadUpdate", "下载更新")));
 		ShowActions(Settings.bAutoDownload ? nullptr : DownloadButton, !Settings.bAutoDownload);
 		break;
 	case EHotUpdateState::Downloading:
@@ -323,36 +395,51 @@ void UHotUpdateStartWidget::HandleStateChanged(EHotUpdateState NewState)
 
 void UHotUpdateStartWidget::HandleDownloadProgress(const FHotUpdateProgress& Progress)
 {
-	if (Progress.TotalBytes <= 0)
+	const EHotUpdateState State = HotUpdateManager->GetCurrentState();
+	if (State != EHotUpdateState::Downloading && State != EHotUpdateState::Paused)
 	{
-		ProgressBar->SetIsMarquee(HotUpdateManager->GetCurrentState() == EHotUpdateState::Downloading);
 		return;
 	}
 
-	const float Fraction = FMath::Clamp(static_cast<float>(Progress.DownloadedBytes) / Progress.TotalBytes, 0.0f, 1.0f);
-	ProgressBar->SetIsMarquee(false);
+	const bool bActive = State == EHotUpdateState::Downloading;
+	const bool bKnownSize = Progress.TotalBytes > 0;
+	const float Fraction = bKnownSize ? FMath::Clamp(static_cast<float>(Progress.DownloadedBytes) / Progress.TotalBytes, 0.0f, 1.0f) : 0.0f;
+	ProgressBar->SetIsMarquee(bActive && !bKnownSize);
 	ProgressBar->SetPercent(Fraction);
-	FText ProgressText = FText::Format(LOCTEXT("Progress", "{0} · {1} / {2}"),
-		FText::AsPercent(Fraction), FormatSize(Progress.DownloadedBytes), FormatSize(Progress.TotalBytes));
-	if (Progress.DownloadSpeed >= 1.0f && HotUpdateManager->GetCurrentState() == EHotUpdateState::Downloading)
+	FText ProgressText = bKnownSize
+		? FText::Format(LOCTEXT("Progress", "{0} · {1} / {2}"), FText::AsPercent(Fraction),
+			FormatSize(Progress.DownloadedBytes), FormatSize(Progress.TotalBytes))
+		: FText::Format(LOCTEXT("Transferred", "已传输 {0}"), FormatSize(Progress.DownloadedBytes));
+	if (bActive && Progress.DownloadSpeed >= 1.0f)
 	{
 		ProgressText = FText::Format(LOCTEXT("ProgressRate", "{0} · {1}/s"), ProgressText, FormatSize(static_cast<int64>(Progress.DownloadSpeed)));
+	}
+	if (Progress.TotalFiles > 0)
+	{
+		ProgressText = FText::Format(LOCTEXT("FileCount", "{0}\n已完成 {1} / {2} 个文件"), ProgressText,
+			FText::AsNumber(Progress.CurrentFileIndex), FText::AsNumber(Progress.TotalFiles));
+	}
+	if (bActive && bKnownSize && Progress.RemainingTime > 0 && Fraction < 1.0f)
+	{
+		ProgressText = FText::Format(LOCTEXT("Remaining", "{0} · 预计剩余 {1}"), ProgressText,
+			FText::AsTimespan(FTimespan::FromSeconds(FMath::CeilToDouble(Progress.RemainingTime))));
 	}
 	DetailText->SetText(ProgressText);
 }
 
-void UHotUpdateStartWidget::HandleApplyComplete(bool bSuccess, const FString& ErrorMessage)
+void UHotUpdateStartWidget::HandleCopyClicked()
 {
-	if (!bSuccess)
-	{
-		ShowStatus(LOCTEXT("InstallFailed", "更新安装失败"), FText::FromString(ErrorMessage), ErrorColor);
-	}
+	const FString Report = FString::Printf(TEXT("%s\n%s\n%s\n%s\n%s -> %s"),
+		*StatusText->GetText().ToString(), *ErrorText->GetText().ToString(), *DetailText->GetText().ToString(),
+		*SourceText->GetText().ToString(), *CurrentVersionText->GetText().ToString(), *LatestVersionText->GetText().ToString());
+	FPlatformApplicationMisc::ClipboardCopy(*Report);
+	CopyButtonText->SetText(LOCTEXT("Copied", "已复制"));
 }
 
 void UHotUpdateStartWidget::ShowError(EHotUpdateError ErrorType, const FString& ErrorMessage)
 {
 	FText Title = LOCTEXT("Error", "更新未完成");
-	FText Detail = FText::FromString(ErrorMessage);
+	FText Detail = LOCTEXT("RetryAdvice", "请重新检查更新，若仍失败，请复制错误信息反馈。");
 	switch (ErrorType)
 	{
 	case EHotUpdateError::NetworkError:
@@ -375,18 +462,29 @@ void UHotUpdateStartWidget::ShowError(EHotUpdateError ErrorType, const FString& 
 		break;
 	case EHotUpdateError::DownloadFailed:
 		Title = LOCTEXT("TransferError", "补丁传输失败");
+		Detail = LOCTEXT("TransferAdvice", "请检查补丁来源、磁盘空间和写入权限。");
+		break;
+	case EHotUpdateError::VerificationFailed:
+		Title = LOCTEXT("VerificationFailed", "补丁校验失败");
+		Detail = LOCTEXT("VerificationAdvice", "请确认补丁文件完整，且与版本清单一致。");
+		break;
+	case EHotUpdateError::InstallFailed:
+		Title = LOCTEXT("InstallFailed", "更新安装失败");
+		Detail = LOCTEXT("InstallAdvice", "请检查补丁包和本地更新目录的读写权限。");
 		break;
 	default:
 		break;
 	}
 
 	ShowStatus(Title, Detail, ErrorColor);
-	if (!ErrorMessage.IsEmpty())
-	{
-		StatusText->SetToolTipText(FText::FromString(ErrorMessage));
-	}
+	const FString Code = StaticEnum<EHotUpdateError>()->GetNameStringByValue(static_cast<int64>(ErrorType));
+	ErrorText->SetText(FText::Format(LOCTEXT("ErrorDetails", "错误代码  {0}\n{1}"), FText::FromString(Code),
+		ErrorMessage.IsEmpty() ? LOCTEXT("NoReason", "未返回详细原因，请查看游戏日志。") : FText::FromString(ErrorMessage)));
+	ErrorText->SetVisibility(ESlateVisibility::HitTestInvisible);
+	CopyButtonText->SetText(LOCTEXT("CopyError", "复制错误信息"));
+	CopyButton->SetVisibility(ESlateVisibility::Visible);
 	CheckButtonText->SetText(LOCTEXT("CheckAgain", "重新检查"));
-	ShowActions(RetryButton, true);
+	ShowActions(RetryButton, !UHotUpdateSettings::Get()->TargetGameMap.IsEmpty());
 }
 
 void UHotUpdateStartWidget::HandleRetryClicked()
@@ -471,7 +569,10 @@ void UHotUpdateStartWidget::EnterTargetMap()
 void UHotUpdateStartWidget::ShowStatus(const FText& Title, const FText& Detail, const FLinearColor& Color, bool bShowProgress)
 {
 	StatusText->SetText(Title);
-	StatusText->SetToolTipText(FText::GetEmpty());
+	DetailsScroll->ScrollToStart();
+	ErrorText->SetText(FText::GetEmpty());
+	ErrorText->SetVisibility(ESlateVisibility::Collapsed);
+	CopyButton->SetVisibility(ESlateVisibility::Collapsed);
 	StatusText->SetColorAndOpacity(FSlateColor(Color));
 	DetailText->SetText(Detail);
 	ProgressBar->SetIsMarquee(false);
@@ -509,3 +610,33 @@ void UHotUpdateStartWidget::UpdateVersionLabel()
 }
 
 #undef LOCTEXT_NAMESPACE
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHotUpdateLauncherErrorTest, "HotUpdate.Launcher.ErrorDetails",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FHotUpdateLauncherErrorTest::RunTest(const FString& Parameters)
+{
+	TestEqual(TEXT("Display URL excludes credentials and signatures"),
+		DisplayUrl(TEXT("https://user:pass@example.com/@release/latest.json?token=private#part")),
+		FString(TEXT("https://example.com/@release/latest.json")));
+
+	UHotUpdateStartWidget* Launcher = NewObject<UHotUpdateStartWidget>();
+	Launcher->Initialize();
+	Launcher->BuildLayout();
+	Launcher->ShowError(EHotUpdateError::NetworkError, TEXT("HTTP 502"));
+	const FString Details = Launcher->ErrorText->GetText().ToString();
+	TestTrue(TEXT("Code and HTTP status appear inline"), Launcher->ErrorText->GetVisibility() == ESlateVisibility::HitTestInvisible
+		&& Details.Contains(TEXT("NetworkError")) && Details.Contains(TEXT("HTTP 502")));
+	TestTrue(TEXT("Copy and retry are available"), Launcher->CopyButton->GetVisibility() == ESlateVisibility::Visible
+		&& Launcher->RetryButton->GetVisibility() == ESlateVisibility::Visible);
+
+	Launcher->ShowStatus(FText::GetEmpty(), FText::GetEmpty(), AccentColor, true);
+	TestTrue(TEXT("Retry clears previous error"), Launcher->ErrorText->GetText().IsEmpty()
+		&& Launcher->ErrorText->GetVisibility() == ESlateVisibility::Collapsed
+		&& Launcher->CopyButton->GetVisibility() == ESlateVisibility::Collapsed);
+	return true;
+}
+#endif
