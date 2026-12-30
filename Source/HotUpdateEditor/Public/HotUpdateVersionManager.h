@@ -24,6 +24,11 @@ public:
 	bool UnregisterVersion(const FString& VersionString, EHotUpdatePlatform Platform);
 
 	/**
+	 * 批量注销同一平台下的多个版本，只保存一次注册表；至少一个版本条目存在时返回保存结果
+	 */
+	bool UnregisterVersions(const TArray<FString>& VersionStrings, EHotUpdatePlatform Platform);
+
+	/**
 	 * 获取版本历史
 	 */
 	TArray<FHotUpdateEditorVersionInfo> GetVersionHistory(EHotUpdatePlatform Platform);

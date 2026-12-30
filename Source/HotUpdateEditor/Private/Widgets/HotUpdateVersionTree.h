@@ -36,6 +36,8 @@ public:
 	FHotUpdateVersionChain GetChain(const FString& VersionString, EHotUpdatePlatform Platform = EHotUpdatePlatform::Windows) const;
 	/** 获取同平台内直接或间接以该版本为构建基准的其他版本（按版本号排序）。 */
 	TArray<FString> GetDependentVersions(const FString& VersionString, EHotUpdatePlatform Platform = EHotUpdatePlatform::Windows) const;
+	/** 获取删除时的版本号列表：目标版本在前；勾选连带删除时追加其所有依赖版本（仅同平台）。目标不存在时返回空数组。 */
+	TArray<FString> GetVersionsToDelete(const FString& VersionString, EHotUpdatePlatform Platform = EHotUpdatePlatform::Windows, bool bIncludeDependents = false) const;
 	TSharedPtr<FHotUpdateVersionTreeItem> FindVersion(const FString& VersionString, EHotUpdatePlatform Platform = EHotUpdatePlatform::Windows) const;
 	bool IsVisible(const TSharedPtr<FHotUpdateVersionTreeItem>& Item) const;
 

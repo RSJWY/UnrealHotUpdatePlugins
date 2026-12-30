@@ -11,6 +11,7 @@
 #include "HAL/PlatformFileManager.h"
 #include "HAL/FileManager.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/MessageDialog.h"
 #include "Misc/Paths.h"
@@ -18,11 +19,14 @@
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SNullWidget.h"
 #include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SSearchBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/SOverlay.h"
+#include "Widgets/SWindow.h"
 #include "Widgets/Layout/SWrapBox.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/SExpanderArrow.h"
@@ -306,7 +310,7 @@ TSharedRef<SWidget> SHotUpdateVersionManagementPanel::CreateSelectionDetails()
 				+ SHorizontalBox::Slot().AutoWidth()
 				[
 					SNew(SButton).Text(LOCTEXT("Delete", "删除版本…"))
-						.ToolTipText(LOCTEXT("DeleteSelectedTooltip", "删除当前选中的版本；如有其他版本依赖它，会先提示依赖列表"))
+						.ToolTipText(LOCTEXT("DeleteSelectedTooltip", "删除当前选中的版本；删除基础包时如存在依赖热更，可选择连同热更一起删除"))
 						.IsEnabled_Lambda([this]() { return SelectedVersion.IsValid(); })
 						.OnClicked_Lambda([this]()
 						{
@@ -633,50 +637,72 @@ void SHotUpdateVersionManagementPanel::DeleteVersion(TSharedPtr<FHotUpdateVersio
 	// 删除始终以版本项自身所属平台为准，避免“所有平台”视图下误删其他平台同名版本。
 	const EHotUpdatePlatform TargetPlatform = VersionItem->Platform;
 
-	// 显示确认对话框（同平台内如有其他版本直接或间接依赖此版本，列出依赖提醒）
+	// 显示确认对话框（基础包可选择连同依赖热更一起删除，默认不勾选）
 	VersionManager.ReloadRegistry();
 	FHotUpdateVersionTreeModel DependencyModel;
 	DependencyModel.Rebuild(VersionManager.GetSelectableVersions(TargetPlatform));
 	const TArray<FString> DependentVersions = DependencyModel.GetDependentVersions(VersionItem->VersionString, TargetPlatform);
-	if (!ShowDeleteConfirmationDialog(VersionItem->VersionString, TargetPlatform, DependentVersions))
+	bool bDeleteDependents = false;
+	if (!ShowDeleteConfirmationDialog(VersionItem->VersionString, TargetPlatform,
+		VersionItem->PackageKind == EHotUpdatePackageKind::Base, DependentVersions, bDeleteDependents))
 	{
 		return;
 	}
 
-	// 获取版本目录路径（同时清理尚未迁移的旧目录）
-	const FString VersionDir = FHotUpdateVersionManager::GetVersionDir(VersionItem->VersionString, TargetPlatform);
-	const FString LegacyVersionDir = HotUpdateUtils::GetLegacyVersionRootDir() / VersionItem->VersionString
-		/ HotUpdateUtils::GetPlatformString(TargetPlatform);
-
-	// 执行删除注册表条目
-	bool bSuccess = VersionManager.UnregisterVersion(VersionItem->VersionString, TargetPlatform);
-
-	if (bSuccess)
+	const TArray<FString> VersionsToDelete = DependencyModel.GetVersionsToDelete(
+		VersionItem->VersionString, TargetPlatform, bDeleteDependents);
+	if (VersionsToDelete.IsEmpty() || !VersionManager.UnregisterVersions(VersionsToDelete, TargetPlatform))
 	{
-		// 删除版本文件夹
-		DeleteVersionDirectory(VersionDir, VersionItem->VersionString);
-		if (!LegacyVersionDir.Equals(VersionDir, ESearchCase::IgnoreCase))
-		{
-			DeleteVersionDirectory(LegacyVersionDir, VersionItem->VersionString);
-		}
-
-		// 刷新列表（并同步其他标签的版本下拉框）
-		RefreshVersionList();
-		SHotUpdateMainWindow::NotifyVersionHistoryChanged();
-
-		// 显示成功通知
-		FHotUpdateNotificationHelper::ShowNotification(
-			FText::FromString(FString::Printf(TEXT("版本 '%s'（%s）已删除"), *VersionItem->VersionString, *HotUpdateUtils::GetPlatformString(TargetPlatform))),
-			SNotificationItem::CS_Success
-		);
-	}
-	else
-	{
-		// 显示失败通知
 		FHotUpdateNotificationHelper::ShowErrorNotification(
 			LOCTEXT("DeleteFailed", "删除版本失败")
 		);
+		return;
 	}
+
+	// 删除版本文件夹（同时清理尚未迁移的旧目录及带纹理格式后缀的平台目录）
+	for (const FString& DeletedVersion : VersionsToDelete)
+	{
+		const FString VersionDir = FHotUpdateVersionManager::GetVersionDir(DeletedVersion, TargetPlatform);
+		DeleteVersionDirectory(VersionDir, DeletedVersion);
+		const FString LegacyVersionDir = HotUpdateUtils::GetLegacyVersionRootDir() / DeletedVersion
+			/ HotUpdateUtils::GetPlatformString(TargetPlatform);
+		if (!LegacyVersionDir.Equals(VersionDir, ESearchCase::IgnoreCase))
+		{
+			DeleteVersionDirectory(LegacyVersionDir, DeletedVersion);
+		}
+
+		// 基础包 Android 目录可能带纹理格式后缀（如 Android_ASTC），只清理位于版本根目录正下方的清单目录，避免误删自定义输出目录
+		const TSharedPtr<FHotUpdateVersionTreeItem> DeletedItem = DependencyModel.FindVersion(DeletedVersion, TargetPlatform);
+		if (DeletedItem.IsValid() && !DeletedItem->Version->FileManifestPath.IsEmpty())
+		{
+			const FString ManifestDir = FPaths::ConvertRelativePathToFull(FPaths::GetPath(DeletedItem->Version->FileManifestPath));
+			const FString VersionParentDir = FPaths::GetPath(ManifestDir);
+			const FString StandardRoot = FPaths::ConvertRelativePathToFull(FHotUpdateVersionManager::GetVersionRootDir() / DeletedVersion);
+			const FString LegacyRoot = FPaths::ConvertRelativePathToFull(HotUpdateUtils::GetLegacyVersionRootDir() / DeletedVersion);
+			if ((VersionParentDir.Equals(StandardRoot, ESearchCase::IgnoreCase)
+					|| VersionParentDir.Equals(LegacyRoot, ESearchCase::IgnoreCase))
+				&& !ManifestDir.Equals(FPaths::ConvertRelativePathToFull(VersionDir), ESearchCase::IgnoreCase)
+				&& !ManifestDir.Equals(FPaths::ConvertRelativePathToFull(LegacyVersionDir), ESearchCase::IgnoreCase))
+			{
+				DeleteVersionDirectory(ManifestDir, DeletedVersion);
+			}
+		}
+	}
+
+	// 刷新列表（并同步其他标签的版本下拉框）
+	RefreshVersionList();
+	SHotUpdateMainWindow::NotifyVersionHistoryChanged();
+
+	// 显示成功通知
+	const FString SuccessMessage = VersionsToDelete.Num() > 1
+		? FString::Printf(TEXT("基础包 '%s' 及 %d 个依赖热更包已删除（%s）"),
+			*VersionItem->VersionString, VersionsToDelete.Num() - 1, *HotUpdateUtils::GetPlatformString(TargetPlatform))
+		: FString::Printf(TEXT("版本 '%s'（%s）已删除"),
+			*VersionItem->VersionString, *HotUpdateUtils::GetPlatformString(TargetPlatform));
+	FHotUpdateNotificationHelper::ShowNotification(
+		FText::FromString(SuccessMessage),
+		SNotificationItem::CS_Success
+	);
 }
 
 void SHotUpdateVersionManagementPanel::DeleteVersionDirectory(const FString& PlatformDir, const FString& VersionString)
@@ -715,9 +741,133 @@ void SHotUpdateVersionManagementPanel::DeleteVersionDirectory(const FString& Pla
 	}
 }
 
-bool SHotUpdateVersionManagementPanel::ShowDeleteConfirmationDialog(const FString& VersionString, EHotUpdatePlatform Platform, const TArray<FString>& DependentVersions)
+bool SHotUpdateVersionManagementPanel::ShowDeleteConfirmationDialog(const FString& VersionString, EHotUpdatePlatform Platform,
+	bool bIsBasePackage, const TArray<FString>& DependentVersions, bool& bOutDeleteDependents)
 {
+	bOutDeleteDependents = false;
 	const FString PlatformText = HotUpdateUtils::GetPlatformString(Platform);
+
+	if (bIsBasePackage && !DependentVersions.IsEmpty())
+	{
+		const TSharedPtr<bool> bConfirmed = MakeShared<bool>(false);
+		const TSharedPtr<bool> bCascadeChecked = MakeShared<bool>(false);
+
+		TSharedRef<SWindow> DialogWindow = SNew(SWindow)
+			.Title(FText::Format(LOCTEXT("DeleteBaseWindowTitle", "删除基础包 {0}"), FText::FromString(VersionString)))
+			.ClientSize(FVector2D(560.0f, 480.0f))
+			.SupportsMinimize(false)
+			.SupportsMaximize(false)
+			.SizingRule(ESizingRule::FixedSize);
+
+		TSharedRef<SVerticalBox> DependentListBox = SNew(SVerticalBox);
+		for (const FString& DependentVersion : DependentVersions)
+		{
+			DependentListBox->AddSlot().AutoHeight().Padding(8, 3)
+			[
+				SNew(STextBlock).Text(FText::FromString(DependentVersion))
+			];
+		}
+
+		DialogWindow->SetContent(
+			SNew(SBorder).BorderImage(FAppStyle::GetBrush("ToolPanel.GroupBorder")).Padding(16)
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					SNew(STextBlock).AutoWrapText(true)
+					.Text(FText::Format(LOCTEXT("DeleteBaseDependentSummary", "{0} 平台的基础包 '{1}' 被以下 {2} 个热更包直接或间接依赖："),
+						FText::FromString(PlatformText), FText::FromString(VersionString), FText::AsNumber(DependentVersions.Num())))
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 8)
+				[
+					SNew(SBorder).BorderImage(FAppStyle::GetBrush("ToolPanel.DarkGroupBorder")).Padding(4)
+					[
+						SNew(SBox).HeightOverride(160.0f)
+						[
+							SNew(SScrollBox)
+							+ SScrollBox::Slot()
+							[
+								DependentListBox
+							]
+						]
+					]
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)
+				[
+					SNew(SCheckBox)
+					.IsChecked_Lambda([bCascadeChecked]() -> ECheckBoxState
+					{
+						return *bCascadeChecked ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+					})
+					.OnCheckStateChanged_Lambda([bCascadeChecked](ECheckBoxState NewState)
+					{
+						*bCascadeChecked = (NewState == ECheckBoxState::Checked);
+					})
+					[
+						SNew(STextBlock)
+						.Text(FText::Format(LOCTEXT("CascadeDeleteOption", "同时删除上述依赖的热更包（共 {0} 个）"),
+							FText::AsNumber(DependentVersions.Num())))
+					]
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(24, 2, 0, 6)
+				[
+					SNew(STextBlock).AutoWrapText(true).Font(FAppStyle::GetFontStyle("SmallFont"))
+					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+					.Text_Lambda([bCascadeChecked]()
+					{
+						return *bCascadeChecked
+							? LOCTEXT("CascadeHintChecked", "基础包和上述热更包将一起删除。")
+							: LOCTEXT("CascadeHintUnchecked", "默认仅删除基础包；热更包会保留并移入「未找到基准版本」分组。");
+					})
+				]
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					SNew(STextBlock).AutoWrapText(true)
+					.Text(FText::Format(LOCTEXT("DeleteBaseScopeWarning", "只影响 {0} 平台，不影响其他平台同名版本。将移除对应注册并删除版本文件夹，不可恢复。"),
+						FText::FromString(PlatformText)))
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 14, 0, 0)
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().FillWidth(1.0f)
+					[
+						SNullWidget::NullWidget
+					]
+					+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 8, 0)
+					[
+						SNew(SButton).Text(LOCTEXT("Cancel", "取消"))
+						.OnClicked_Lambda([bConfirmed, DialogWindow]()
+						{
+							*bConfirmed = false;
+							DialogWindow->RequestDestroyWindow();
+							return FReply::Handled();
+						})
+					]
+					+ SHorizontalBox::Slot().AutoWidth()
+					[
+						SNew(SButton)
+						.Text_Lambda([bCascadeChecked, DependentVersions]() -> FText
+						{
+							return *bCascadeChecked
+								? FText::Format(LOCTEXT("DeleteBaseAndPatchesButton", "删除基础包和 {0} 个热更包"), FText::AsNumber(DependentVersions.Num()))
+								: LOCTEXT("DeleteBaseOnlyButton", "仅删除基础包");
+						})
+						.OnClicked_Lambda([bConfirmed, DialogWindow]()
+						{
+							*bConfirmed = true;
+							DialogWindow->RequestDestroyWindow();
+							return FReply::Handled();
+						})
+					]
+				]
+			]
+		);
+
+		FSlateApplication::Get().AddModalWindow(DialogWindow, SharedThis(this));
+		bOutDeleteDependents = *bConfirmed && *bCascadeChecked;
+		return *bConfirmed;
+	}
+
 	FString DialogMessage;
 	if (!DependentVersions.IsEmpty())
 	{

@@ -32,7 +32,12 @@ bool FHotUpdateVersionManager::RegisterVersion(const FHotUpdateEditorVersionInfo
 
 bool FHotUpdateVersionManager::UnregisterVersion(const FString& VersionString, EHotUpdatePlatform Platform)
 {
-	if (VersionString.IsEmpty())
+	return UnregisterVersions({ VersionString }, Platform);
+}
+
+bool FHotUpdateVersionManager::UnregisterVersions(const TArray<FString>& VersionStrings, EHotUpdatePlatform Platform)
+{
+	if (VersionStrings.IsEmpty())
 	{
 		return false;
 	}
@@ -44,20 +49,28 @@ bool FHotUpdateVersionManager::UnregisterVersion(const FString& VersionString, E
 		LoadVersionRegistry();
 	}
 
-	TMap<EHotUpdatePlatform, FHotUpdateEditorVersionInfo>* PlatformMap = VersionRegistry.Find(VersionString);
-	if (!PlatformMap)
+	bool bFoundAny = false;
+	TSet<FString> VisitedVersions;
+	for (const FString& VersionString : VersionStrings)
 	{
-		return false;
+		if (VersionString.IsEmpty() || VisitedVersions.Contains(VersionString))
+		{
+			continue;
+		}
+		VisitedVersions.Add(VersionString);
+
+		if (TMap<EHotUpdatePlatform, FHotUpdateEditorVersionInfo>* PlatformMap = VersionRegistry.Find(VersionString))
+		{
+			PlatformMap->Remove(Platform);
+			bFoundAny = true;
+			if (PlatformMap->Num() == 0)
+			{
+				VersionRegistry.Remove(VersionString);
+			}
+		}
 	}
 
-	PlatformMap->Remove(Platform);
-
-	if (PlatformMap->Num() == 0)
-	{
-		VersionRegistry.Remove(VersionString);
-	}
-
-	return SaveVersionRegistry();
+	return bFoundAny && SaveVersionRegistry();
 }
 
 TArray<FHotUpdateEditorVersionInfo> FHotUpdateVersionManager::GetVersionHistory(const EHotUpdatePlatform Platform)

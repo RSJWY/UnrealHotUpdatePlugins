@@ -203,4 +203,47 @@ bool FHotUpdateVersionTreeMultiPlatformTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHotUpdateVersionTreeCascadeDeletionTest, "HotUpdate.Editor.VersionManagement.BaseCascadeDeletion",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FHotUpdateVersionTreeCascadeDeletionTest::RunTest(const FString& Parameters)
+{
+	using namespace HotUpdateVersionTreeTests;
+	const auto WithPlatform = [](FHotUpdateVersionSelectItem Item, EHotUpdatePlatform Platform)
+	{
+		Item.Platform = Platform;
+		return Item;
+	};
+	FHotUpdateVersionTreeModel Model;
+	Model.Rebuild({
+		MakeVersion(TEXT("base"), nullptr, 1),
+		MakeVersion(TEXT("patch-a"), TEXT("base"), 2),
+		MakeVersion(TEXT("patch-b"), TEXT("patch-a"), 3),
+		MakeVersion(TEXT("patch-c"), TEXT("base"), 4),
+		MakeVersion(TEXT("other-base"), nullptr, 5),
+		MakeVersion(TEXT("other-patch"), TEXT("other-base"), 6),
+		MakeVersion(TEXT("orphan"), TEXT("missing"), 7),
+		WithPlatform(MakeVersion(TEXT("base"), nullptr, 8), EHotUpdatePlatform::Android),
+		WithPlatform(MakeVersion(TEXT("android-patch"), TEXT("base"), 9), EHotUpdatePlatform::Android)
+	});
+
+	const TArray<FString> BaseOnly = Model.GetVersionsToDelete(TEXT("base"), EHotUpdatePlatform::Windows, false);
+	TestEqual(TEXT("Unchecked option deletes only the base package"), BaseOnly.Num(), 1);
+	if (BaseOnly.Num() == 1)
+	{
+		TestEqual(TEXT("Base version is first"), BaseOnly[0], FString(TEXT("base")));
+	}
+
+	const TArray<FString> WithDependents = Model.GetVersionsToDelete(TEXT("base"), EHotUpdatePlatform::Windows, true);
+	TestEqual(TEXT("Checked option deletes base and all direct/indirect dependent patches"), WithDependents.Num(), 4);
+	TestEqual(TEXT("Target base comes first"), WithDependents[0], FString(TEXT("base")));
+	TestTrue(TEXT("Direct and transitive patches included"), WithDependents.Contains(TEXT("patch-a")) && WithDependents.Contains(TEXT("patch-b")) && WithDependents.Contains(TEXT("patch-c")));
+	TestFalse(TEXT("Other base group patch excluded"), WithDependents.Contains(TEXT("other-patch")));
+	TestFalse(TEXT("Orphan patch excluded"), WithDependents.Contains(TEXT("orphan")));
+	TestFalse(TEXT("Same base on another platform excluded"), WithDependents.Contains(TEXT("android-patch")));
+	TestTrue(TEXT("Android base can cascade within Android"), Model.GetVersionsToDelete(TEXT("base"), EHotUpdatePlatform::Android, true).Contains(TEXT("android-patch")));
+	TestTrue(TEXT("Missing target yields empty deletion list"), Model.GetVersionsToDelete(TEXT("missing"), EHotUpdatePlatform::Windows, true).IsEmpty());
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

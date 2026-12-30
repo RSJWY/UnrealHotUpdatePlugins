@@ -91,8 +91,9 @@ private:
 	/** 删除版本文件夹 */
 	void DeleteVersionDirectory(const FString& PlatformDir, const FString& VersionString);
 
-	/** 显示删除确认对话框；存在依赖版本时列出并提示风险 */
-	bool ShowDeleteConfirmationDialog(const FString& VersionString, EHotUpdatePlatform Platform, const TArray<FString>& DependentVersions);
+	/** 显示删除确认对话框；基础包存在依赖热更时提供连带删除勾选框（默认不勾选） */
+	bool ShowDeleteConfirmationDialog(const FString& VersionString, EHotUpdatePlatform Platform, bool bIsBasePackage,
+		const TArray<FString>& DependentVersions, bool& bOutDeleteDependents);
 
 	bool IsAllPlatforms() const;
 	TSharedPtr<FHotUpdateVersionTreeItem> FindRememberedVersionItem(const FString& StoredKey) const;

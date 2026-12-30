@@ -152,6 +152,21 @@ TArray<FString> FHotUpdateVersionTreeModel::GetDependentVersions(const FString& 
 	return Dependents;
 }
 
+TArray<FString> FHotUpdateVersionTreeModel::GetVersionsToDelete(const FString& VersionString, EHotUpdatePlatform Platform, bool bIncludeDependents) const
+{
+	TArray<FString> Result;
+	if (!FindVersion(VersionString, Platform).IsValid())
+	{
+		return Result;
+	}
+	Result.Add(VersionString);
+	if (bIncludeDependents)
+	{
+		Result.Append(GetDependentVersions(VersionString, Platform));
+	}
+	return Result;
+}
+
 TSharedPtr<FHotUpdateVersionTreeItem> FHotUpdateVersionTreeModel::FindVersion(const FString& VersionString, EHotUpdatePlatform Platform) const
 {
 	return ItemsByVersion.FindRef(MakeVersionKey(VersionString, Platform));
