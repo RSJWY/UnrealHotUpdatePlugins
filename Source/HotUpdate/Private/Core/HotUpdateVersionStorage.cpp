@@ -9,6 +9,8 @@
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "Misc/ScopeLock.h"
+#include "Misc/Paths.h"
 
 void FHotUpdateVersionStorage::Initialize(const FString& InStoragePath)
 {
@@ -20,6 +22,8 @@ void FHotUpdateVersionStorage::Initialize(const FString& InStoragePath)
 
 bool FHotUpdateVersionStorage::LoadLocalVersion(FHotUpdateVersionInfo& OutVersion)
 {
+	FHotUpdateManifest Installed;
+	if (LoadLocalManifest(Installed)) { OutVersion = Installed.VersionInfo; return true; }
 	FString VersionFilePath = GetVersionFilePath();
 
 	if (!IFileManager::Get().FileExists(*VersionFilePath))
@@ -109,7 +113,9 @@ bool FHotUpdateVersionStorage::SaveLocalVersion(const FHotUpdateVersionInfo& Ver
 
 bool FHotUpdateVersionStorage::LoadLocalManifest(FHotUpdateManifest& OutManifest)
 {
-	FString ManifestPath = GetManifestFilePath();
+	const TArray<FString> Records = GetInstallationRecords();
+	// A committed record is authoritative; never mix it with the legacy version.json.
+	FString ManifestPath = Records.IsEmpty() ? GetManifestFilePath() : Records[0];
 
 	if (!IFileManager::Get().FileExists(*ManifestPath))
 	{
@@ -161,5 +167,36 @@ bool FHotUpdateVersionStorage::SaveLocalManifest(const FHotUpdateManifest& Manif
 	}
 
 	UE_LOG(LogHotUpdate, Log, TEXT("Saved local manifest: %s"), *ManifestPath);
+	return true;
+}
+TArray<FString> FHotUpdateVersionStorage::GetInstallationRecords() const
+{
+	TArray<FString> Files;
+	IFileManager::Get().FindFiles(Files, *(StoragePath / TEXT("Records/*.json")), true, false);
+	Files.Sort([](const FString& A, const FString& B) { return A > B; });
+	for (FString& File : Files) File = StoragePath / TEXT("Records") / File;
+	return Files;
+}
+
+FString FHotUpdateVersionStorage::GetInstallationRoot(const FHotUpdateManifest& Manifest) const
+{
+	return Manifest.InstallId.IsEmpty() ? StoragePath : StoragePath / TEXT("Installs") / Manifest.InstallId;
+}
+
+bool FHotUpdateVersionStorage::CommitInstallation(const FHotUpdateManifest& Manifest)
+{
+	static FCriticalSection CommitMutex;
+	FScopeLock Lock(&CommitMutex);
+	FGuid Id;
+	if (!FGuid::ParseExact(Manifest.InstallId, EGuidFormats::Digits, Id)) return false;
+	const TArray<FString> Records = GetInstallationRecords();
+	const int64 Previous = Records.IsEmpty() ? 0 : FCString::Atoi64(*FPaths::GetCleanFilename(Records[0]).Left(19));
+	const int64 Sequence = FMath::Max(FDateTime::UtcNow().GetTicks(), Previous + 1);
+	const FString Record = StoragePath / TEXT("Records") / FString::Printf(TEXT("%019lld_%s.json"),
+		Sequence, *FGuid::NewGuid().ToString(EGuidFormats::Digits));
+	const FString Temp = Record + TEXT(".tmp");
+	if (!UHotUpdateFileUtils::SaveManifestToFile(Temp, Manifest)) return false;
+	// Destination never exists. A crash leaves either a complete record or an ignored .tmp.
+	if (!IPlatformFile::GetPlatformPhysical().MoveFile(*Record, *Temp)) return false;
 	return true;
 }

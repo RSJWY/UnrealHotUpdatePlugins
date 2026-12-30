@@ -198,12 +198,15 @@ void UHotUpdateStartWidget::BuildLayout()
 	Divider->AddChild(MakePanel(Tree, OutlineColor, 0.0f, FMargin(0.0f), 0.0f));
 	Versions->AddChildToVerticalBox(Divider)->SetPadding(FMargin(0.0f, 24.0f));
 
-	Versions->AddChildToVerticalBox(MakeText(Tree, LOCTEXT("InstalledVersion", "已安装版本"), 13, MutedColor));
+	Versions->AddChildToVerticalBox(MakeText(Tree, LOCTEXT("EmbeddedVersion", "基础版本"), 13, MutedColor));
+	BaseVersionText = MakeText(Tree, FText::GetEmpty(), 18, TextColor, true);
+	Versions->AddChildToVerticalBox(BaseVersionText)->SetPadding(FMargin(0.0f, 4.0f, 0.0f, 18.0f));
+	Versions->AddChildToVerticalBox(MakeText(Tree, LOCTEXT("InstalledVersion", "当前可运行版本"), 13, MutedColor));
 	CurrentVersionText = MakeText(Tree, FText::GetEmpty(), 18, TextColor, true);
 	CurrentVersionText->SetAutoWrapText(true);
 	CurrentVersionText->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
 	Versions->AddChildToVerticalBox(CurrentVersionText)->SetPadding(FMargin(0.0f, 4.0f, 0.0f, 18.0f));
-	Versions->AddChildToVerticalBox(MakeText(Tree, LOCTEXT("LatestVersion", "可用版本"), 13, MutedColor));
+	Versions->AddChildToVerticalBox(MakeText(Tree, LOCTEXT("LatestVersion", "服务器/来源最新版本"), 13, MutedColor));
 	LatestVersionText = MakeText(Tree, FText::GetEmpty(), 18, TextColor, true);
 	LatestVersionText->SetAutoWrapText(true);
 	LatestVersionText->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
@@ -294,10 +297,12 @@ void UHotUpdateStartWidget::NativeConstruct()
 		return;
 	}
 
+	HotUpdateManager->OnStageChanged.AddUniqueDynamic(this, &UHotUpdateStartWidget::HandleStageChanged);
 	HotUpdateManager->OnStateChanged.AddUniqueDynamic(this, &UHotUpdateStartWidget::HandleStateChanged);
 	HotUpdateManager->OnDownloadProgress.AddUniqueDynamic(this, &UHotUpdateStartWidget::HandleDownloadProgress);
 
 	HandleStateChanged(HotUpdateManager->GetCurrentState());
+	HandleStageChanged(HotUpdateManager->GetStageSnapshot());
 }
 
 void UHotUpdateStartWidget::NativeDestruct()
@@ -308,6 +313,7 @@ void UHotUpdateStartWidget::NativeDestruct()
 	}
 	if (HotUpdateManager)
 	{
+		HotUpdateManager->OnStageChanged.RemoveDynamic(this, &UHotUpdateStartWidget::HandleStageChanged);
 		HotUpdateManager->OnStateChanged.RemoveDynamic(this, &UHotUpdateStartWidget::HandleStateChanged);
 		HotUpdateManager->OnDownloadProgress.RemoveDynamic(this, &UHotUpdateStartWidget::HandleDownloadProgress);
 		HotUpdateManager = nullptr;
@@ -391,6 +397,39 @@ void UHotUpdateStartWidget::HandleStateChanged(EHotUpdateState NewState)
 		ShowError(Result.ErrorCode, Result.ErrorMessage);
 		break;
 	}
+}
+
+void UHotUpdateStartWidget::HandleStageChanged(const FHotUpdateStageSnapshot& Snapshot)
+{
+	if (!HotUpdateManager || !StatusText) return;
+	UpdateVersionLabel();
+	if (Snapshot.Stage == EHotUpdateStage::AwaitingConfirmation) return;
+	if (Snapshot.Stage == EHotUpdateStage::Ready)
+	{
+		ShowReady(LOCTEXT("ResourcesReady", "资源已就绪"));
+		return;
+	}
+	if (Snapshot.Stage == EHotUpdateStage::Fallback || Snapshot.Stage == EHotUpdateStage::Incomplete)
+	{
+		if (HotUpdateManager->GetCurrentState() == EHotUpdateState::Failed)
+		{
+			const FHotUpdateVersionCheckResult& Result = HotUpdateManager->GetVersionCheckResult();
+			ShowError(Result.ErrorCode, Result.ErrorMessage);
+			return;
+		}
+		ShowStatus(Snapshot.bResourcesReady ? LOCTEXT("LocalAvailable", "可使用本地资源") : LOCTEXT("IncompleteResources", "资源不完整，需要更新"),
+			FText::FromString(Snapshot.Message), Snapshot.bResourcesReady ? SuccessColor : ErrorColor);
+		ShowActions(RetryButton, Snapshot.bResourcesReady);
+		return;
+	}
+	const bool bTransfer = Snapshot.Stage == EHotUpdateStage::Transferring || Snapshot.Stage == EHotUpdateStage::Paused;
+	ShowStatus(FText::FromString(Snapshot.Message), FText::GetEmpty(), AccentColor, true);
+	ProgressBar->SetIsMarquee(Snapshot.bBusy && Snapshot.Total <= 0);
+	ProgressBar->SetPercent(Snapshot.Total > 0 ? static_cast<float>(Snapshot.Completed) / Snapshot.Total : 0.0f);
+	if (Snapshot.Total > 0)
+		DetailText->SetText(FText::FromString(FString::Printf(TEXT("%lld / %lld"), Snapshot.Completed, Snapshot.Total)));
+	ShowActions(nullptr, false);
+	if (bTransfer) HandleDownloadProgress(HotUpdateManager->GetDownloadProgress());
 }
 
 void UHotUpdateStartWidget::HandleDownloadProgress(const FHotUpdateProgress& Progress)
@@ -484,7 +523,9 @@ void UHotUpdateStartWidget::ShowError(EHotUpdateError ErrorType, const FString& 
 	CopyButtonText->SetText(LOCTEXT("CopyError", "复制错误信息"));
 	CopyButton->SetVisibility(ESlateVisibility::Visible);
 	CheckButtonText->SetText(LOCTEXT("CheckAgain", "重新检查"));
-	ShowActions(RetryButton, !UHotUpdateSettings::Get()->TargetGameMap.IsEmpty());
+	const bool bReady = HotUpdateManager && HotUpdateManager->CanEnterGame();
+	DetailText->SetText(FText::FromString(Detail.ToString() + TEXT("\n") + (HotUpdateManager ? HotUpdateManager->GetResourceStatus() : TEXT("资源状态未知，不能进入游戏"))));
+	ShowActions(RetryButton, bReady);
 }
 
 void UHotUpdateStartWidget::HandleRetryClicked()
@@ -511,7 +552,13 @@ void UHotUpdateStartWidget::HandleEnterClicked()
 
 void UHotUpdateStartWidget::ShowReady(const FText& Title)
 {
-	const bool bCanEnter = !UHotUpdateSettings::Get()->TargetGameMap.IsEmpty();
+	const bool bCanEnter = HotUpdateManager && HotUpdateManager->CanEnterGame() && !UHotUpdateSettings::Get()->TargetGameMap.IsEmpty();
+	if (!bCanEnter)
+	{
+		ShowStatus(LOCTEXT("ResourcesIncomplete", "资源尚未就绪"), FText::FromString(HotUpdateManager ? HotUpdateManager->GetResourceStatus() : TEXT("热更服务不可用")), ErrorColor);
+		ShowActions(RetryButton, false);
+		return;
+	}
 	const bool bAutoEntering = ScheduleEnterTargetMap();
 	const FText Detail = bCanEnter
 		? (bAutoEntering ? LOCTEXT("AutoEntering", "正在进入游戏…") : LOCTEXT("ReadyToEnter", "可以进入游戏。"))
@@ -524,7 +571,7 @@ bool UHotUpdateStartWidget::ScheduleEnterTargetMap()
 {
 	const UHotUpdateSettings& Settings = *UHotUpdateSettings::Get();
 	UWorld* World = GetWorld();
-	if (!World || !Settings.bAutoEnterTargetMap || Settings.TargetGameMap.IsEmpty())
+	if (!HotUpdateManager || !HotUpdateManager->CanEnterGame() || !World || !Settings.bAutoEnterTargetMap || Settings.TargetGameMap.IsEmpty())
 	{
 		return false;
 	}
@@ -540,6 +587,16 @@ bool UHotUpdateStartWidget::ScheduleEnterTargetMap()
 
 void UHotUpdateStartWidget::EnterTargetMap()
 {
+	if (!HotUpdateManager)
+	{
+		if (UGameInstance* Instance = GetGameInstance()) HotUpdateManager = Instance->GetSubsystem<UHotUpdateManager>();
+	}
+	if (!HotUpdateManager || !HotUpdateManager->CanEnterGame())
+	{
+		if (StatusText) ShowStatus(LOCTEXT("EntryBlocked", "资源不完整，需要更新或修复"),
+			FText::FromString(HotUpdateManager ? HotUpdateManager->GetResourceStatus() : TEXT("热更服务不可用")), ErrorColor);
+		return;
+	}
 	const FString& TargetMap = UHotUpdateSettings::Get()->TargetGameMap;
 	if (TargetMap.IsEmpty())
 	{
@@ -582,6 +639,8 @@ void UHotUpdateStartWidget::ShowStatus(const FText& Title, const FText& Detail, 
 
 void UHotUpdateStartWidget::ShowActions(UButton* Primary, bool bCanEnter)
 {
+	bCanEnter = bCanEnter && HotUpdateManager && HotUpdateManager->CanEnterGame() && !UHotUpdateSettings::Get()->TargetGameMap.IsEmpty();
+	EnterButton->SetIsEnabled(bCanEnter);
 	RetryButton->SetVisibility(Primary == RetryButton.Get() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	DownloadButton->SetVisibility(Primary == DownloadButton.Get() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	EnterButton->SetVisibility(bCanEnter ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
@@ -604,8 +663,10 @@ void UHotUpdateStartWidget::UpdateVersionLabel()
 {
 	const FHotUpdateVersionInfo Current = HotUpdateManager->GetCurrentVersion();
 	const FHotUpdateVersionInfo& Latest = HotUpdateManager->GetVersionCheckResult().LatestVersion;
-	CurrentVersionText->SetText(Current.bIsValid ? FText::FromString(Current.ToString()) : LOCTEXT("BaseVersion", "基础版本"));
-	LatestVersionText->SetText(Latest.bIsValid ? FText::FromString(Latest.ToString()) : LOCTEXT("UnknownVersion", "—"));
+	const FHotUpdateVersionInfo Base = HotUpdateManager->GetBaseVersion();
+	BaseVersionText->SetText(Base.bIsValid ? FText::FromString(Base.ToString()) : LOCTEXT("UnknownBase", "未知"));
+	CurrentVersionText->SetText(HotUpdateManager->CanEnterGame() && Current.bIsValid ? FText::FromString(Current.ToString()) : LOCTEXT("NoRunnableVersion", "未就绪"));
+	LatestVersionText->SetText(Latest.bIsValid ? FText::FromString(Latest.ToString()) : LOCTEXT("UnknownVersion", "未知"));
 	ModeText->SetText(HotUpdateManager->GetUpdateMode() == EHotUpdateMode::Local ? LOCTEXT("LocalMode", "本地补丁") : LOCTEXT("OnlineMode", "联机更新"));
 }
 

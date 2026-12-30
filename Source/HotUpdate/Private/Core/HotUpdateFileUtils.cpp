@@ -142,6 +142,7 @@ bool UHotUpdateFileUtils::IsEngineAsset(const FString& PackagePath)
 
 bool UHotUpdateFileUtils::ParseManifestFromJson(const FString& JsonString, FHotUpdateManifest& OutManifest)
 {
+	OutManifest = FHotUpdateManifest();
 	TSharedPtr<FJsonObject> JsonObject;
 	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonString);
 
@@ -179,6 +180,8 @@ bool UHotUpdateFileUtils::ParseManifestFromJson(const FString& JsonString, FHotU
 			OutManifest.VersionInfo.bIsValid = Parsed.bIsValid;
 		}
 	}
+
+	JsonObject->TryGetStringField(TEXT("installId"), OutManifest.InstallId);
 
 	// 解析基础版本号
 	JsonObject->TryGetStringField(TEXT("baseVersion"), OutManifest.BaseVersion);
@@ -269,6 +272,8 @@ bool UHotUpdateFileUtils::SaveManifestToFile(const FString& FilePath, const FHot
 FString UHotUpdateFileUtils::ManifestToJsonString(const FHotUpdateManifest& Manifest)
 {
 	TSharedPtr<FJsonObject> JsonObject = MakeShareable(new FJsonObject());
+
+	if (!Manifest.InstallId.IsEmpty()) JsonObject->SetStringField(TEXT("installId"), Manifest.InstallId);
 
 	// packageKind（枚举→整数：Base=0, Patch=1）
 	JsonObject->SetNumberField(TEXT("packageKind"),

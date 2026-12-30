@@ -35,6 +35,7 @@ private:
 
 	/** 开始构建 */
 	FReply OnBuildClicked();
+	FReply OnApplyVersionClicked();
 
 	/** 取消构建 */
 	FReply OnCancelClicked();

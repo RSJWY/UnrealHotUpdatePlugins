@@ -22,6 +22,7 @@
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Views/STableRow.h"
 #include "Misc/Paths.h"
+#include "Misc/MessageDialog.h"
 
 #define LOCTEXT_NAMESPACE "HotUpdateBaseVersionPanel"
 
@@ -157,10 +158,26 @@ TSharedRef<SWidget> SHotUpdateBaseVersionPanel::CreateConfigSection()
 	[
 		MakeSettingRow(
 			LOCTEXT("VersionLabel", "版本号:"),
-			SAssignNew(VersionTextBox, SEditableText)
-			.Text(FText::FromString(BuildConfig.VersionString))
-			.HintText(LOCTEXT("VersionHint", "如 1.0.0"))
-			.Font(FHotUpdateEditorStyle::GetNormalFont()),
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+			[
+				SAssignNew(VersionTextBox, SEditableText)
+				.Text(FText::FromString(BuildConfig.VersionString))
+				.HintText(LOCTEXT("VersionHint", "如 1.0.0"))
+				.IsEnabled_Lambda([this]() { return !bIsPackaging; })
+				.OnTextCommitted_Lambda([this](const FText&, ETextCommit::Type Commit)
+				{
+					if (Commit == ETextCommit::OnEnter) OnApplyVersionClicked();
+				})
+				.Font(FHotUpdateEditorStyle::GetNormalFont())
+			]
+			+ SHorizontalBox::Slot().AutoWidth().Padding(8, 0)
+			[
+				SNew(SButton)
+				.Text(LOCTEXT("ApplyProjectVersion", "应用"))
+				.IsEnabled_Lambda([this]() { return !bIsPackaging; })
+				.OnClicked(this, &SHotUpdateBaseVersionPanel::OnApplyVersionClicked)
+			],
 			100.0f
 		)
 	]
@@ -806,3 +823,13 @@ EVisibility SHotUpdateBaseVersionPanel::GetMinimalPackageSettingsVisibility() co
 }
 
 #undef LOCTEXT_NAMESPACE
+FReply SHotUpdateBaseVersionPanel::OnApplyVersionClicked()
+{
+	if (bIsPackaging || !VersionTextBox.IsValid()) return FReply::Handled();
+	FString Error;
+	const FString Version = VersionTextBox->GetText().ToString();
+	const bool bApplied = HotUpdateUtils::ApplyProjectVersion(Version, Error);
+	if (bApplied) BuildConfig.VersionString = Version;
+	FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(bApplied ? TEXT("项目版本已保存: ") + Version : Error));
+	return FReply::Handled();
+}

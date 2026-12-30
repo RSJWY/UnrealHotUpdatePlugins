@@ -2,7 +2,7 @@
 
 本插件的轻量热更启动器完全自包含在插件目录内：UI 由纯 C++ 构建，地图零场景 Actor，不依赖游戏项目 C++ 模块、任何 UMG 蓝图或测试资产。
 
-## 一、迁移到新项目只需 4 步
+## 一、迁移到新项目步骤
 
 ### 1. 拷贝插件目录
 将整个 `Plugins/HotUpdatePlugin` 目录复制到新项目的 `Plugins/` 下，重新生成项目文件并编译。
@@ -46,7 +46,7 @@ bAutoEnterTargetMap=True
 - `TargetGameMap`：热更完成（无更新或补丁应用成功）后自动打开的正式游戏地图，也可以写短地图名（如 `Lvl_TopDown`）。
 - `ManifestUrl`：联机模式只需配置这个入口地址。清单和补丁放在同一版本目录，发布方式见 [Wiki](Wiki/PackagingAndUpdates.md#配置联机发布地址)。
 - `bAutoEnterTargetMap=True`：自动放行进入主地图；设为 `False` 时停留在启动页，由玩家点击“进入游戏”或上层蓝图接管。
-- 若 `bAutoCheckOnStartup=False`，启动界面会自己发起一次 `CheckForUpdate()`，无需手动触发。
+- 若 `bAutoCheckOnStartup=False`，启动页保留“检查更新”按钮，由玩家点击或业务代码调用 `CheckForUpdate()`。
 - 若 `bAutoDownload=False`，检测到更新后界面会出现“下载更新”按钮，点击后调用 `StartDownload()`。
 
 ### 4. 把启动地图加入打包列表
@@ -58,14 +58,20 @@ bAutoEnterTargetMap=True
 
 插件内 `HotUpdateAssetManager` 已强制将 `/HotUpdatePlugin/` 下的资源归入 **Chunk 0**，即使开启最小包模式也不会被分到需要热更下载的 chunk 中。
 
+### 5. 接入基础包 staging 脚本
+
+将原宿主的 `Build/AutomationScripts/StripExtraPakChunks.Automation.cs` 和对应 `.Automation.csproj` 复制到新宿主的 `Build/AutomationScripts/`。调整工程文件的 `EngineDir`，确保使用目标引擎的 AutomationTool 和 EpicGames.Core。完整包同样需要此脚本来生成并暂存 `HotUpdate/BasePackage.json`。基础包构建器自动传入 `-ScriptsForProject` 和 `-HotUpdateBasePackage`；最小包另外传入 `-MinimalPackage` 与输出目录。UE 5.9 通过 `CustomStagingHandler` 自动发现处理器，不要把它填进 `CustomStageCopyHandler`。
+
+迁移后实际构建一次完整包和最小包，检查产物身份文件的版本、平台、最小包标记和必要容器列表，不能用 PIE 替代此检查。
+
 ## 二、启动流程与门控行为
 
-1. `UHotUpdateManager::Initialize()` 在 GameInstance 初始化阶段同步挂载本地已下载补丁（早于 `LoadMap(GameDefaultMap)`）。
-2. 随后加载极轻的 `HotUpdatePlugin/Maps/Start`（0 个场景 Actor），由 `AHotUpdateStartGameMode` 直接创建 `UHotUpdateStartWidget`。
-3. 启动界面监听热更结果：
-   - 无更新（`VersionCheckComplete` 且 `bHasUpdate=false`）：等待 0.2s 让 Flow 收尾后打开 `TargetGameMap`。
-   - 有更新并应用成功（`ApplyComplete(true)`，此时补丁 Pak 已挂载并写入版本文件）：等待 0.2s 后打开 `TargetGameMap`。
-   - 失败或网络异常：停留在启动页提示错误，提供“重新检查”“进入游戏”按钮，不会误把未完成热更当成最新版本。
+1. `UHotUpdateManager::Initialize()` 先读取并固定首包身份，然后后台校验完整安装记录，再恢复整套挂载。加载启动地图及 UI 不会被长时间文件哈希阻塞。
+2. `HotUpdatePlugin/Maps/Start` 由 `AHotUpdateStartGameMode` 创建 `UHotUpdateStartWidget`。UI 初次绑定立即读取阶段快照，随后跟踪校验、更新及回退进度。
+3. 无更新或安装成功时，只有 `CanEnterGame()` 为真才允许自动/手动进入 `TargetGameMap`。更新失败保留失败原因；完整包可用首包或已验证更新手动进入。最小包必须补齐身份文件列出的必要资源且全套校验、挂载通过，才能离线进入。
+4. 自定义蓝图入口也应先调用 `CanEnterGame()`。内置 `EnterTargetMap()` 本身有最终守卫。发布客户端缺少首包身份会阻止进入并提示重构；PIE 无身份时显式使用开发资源，此行为不构成打包验证。
+
+安装路径、清单兼容规则与旧缓存处理见 [Wiki](Wiki/PackagingAndUpdates.md#安装记录与失败恢复)。
 
 ## 三、老项目清理（可选）
 

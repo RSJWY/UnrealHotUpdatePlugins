@@ -61,7 +61,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "HotUpdate|Main")
 	void CancelDownload();
 
-	/// 应用更新（挂载 Pak）
+	/// 异步校验并应用更新；返回是否受理，最终结果通过 OnApplyComplete 通知
 	UFUNCTION(BlueprintCallable, Category = "HotUpdate|Main")
 	bool ApplyUpdate();
 
@@ -92,6 +92,18 @@ public:
 	/// 获取下载进度
 	UFUNCTION(BlueprintPure, Category = "HotUpdate|State")
 	FHotUpdateProgress GetDownloadProgress() const { return DownloadProgress; }
+
+	UFUNCTION(BlueprintPure, Category="HotUpdate|State")
+	FHotUpdateVersionInfo GetBaseVersion() const { return BaseVersion; }
+	UFUNCTION(BlueprintPure, Category="HotUpdate|State")
+	bool CanEnterGame() const;
+	UFUNCTION(BlueprintPure, Category="HotUpdate|State")
+	FString GetResourceStatus() const { return ResourceStatus; }
+	UFUNCTION(BlueprintPure, Category="HotUpdate|State")
+	FHotUpdateStageSnapshot GetStageSnapshot() const { return StageSnapshot; }
+	DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnStageChanged, const FHotUpdateStageSnapshot&, Snapshot);
+	UPROPERTY(BlueprintAssignable, Category="HotUpdate|Events")
+	FOnStageChanged OnStageChanged;
 
 	// == 事件委托 ==
 
@@ -133,7 +145,7 @@ protected:
 	bool VerifyDownloadedFiles(FString& OutFailureReason);
 
 	/// 清理旧版本
-	void CleanupOldVersions() const;
+	void CleanupOldVersions(const FString& PreviousInstallId) const;
 
 	/// 下载进度回调
 	UFUNCTION()
@@ -149,8 +161,30 @@ private:
 
 	bool InitializeSettings();
 	void InitializeStorage(const UHotUpdateSettings& Settings);
+	void ReadBasePackage();
+	void SetStage(EHotUpdateStage Stage, const FString& Message, int64 Completed = 0, int64 Total = 0, bool bBusy = true);
+	void ReportFallback(const FString& Error);
+	void VerifyAsync(const FHotUpdateManifest& Manifest, const FString& Root, EHotUpdateStage Stage,
+		TFunction<void(bool, const FString&)> Completion);
+	void FinishApply(bool bVerified, const FString& Error);
+	bool UnmountManifest(const FHotUpdateManifest& Manifest, const FString& Root);
+	bool bLocalCheckRunning = false;
+	bool bVerificationRunning = false;
+	bool bResourcesReady = false;
+	bool bBaseIdentityValid = false;
+	bool bMinimalPackage = true;
+	uint64 WorkGeneration = 0;
+	FHotUpdateVersionInfo BaseVersion;
+	TArray<FString> RequiredContainers;
+	TMap<FString, TArray<FString>> RequiredContainerFiles;
+	FString ResourceStatus;
+	FString ActiveRoot;
+	FString CandidateRoot;
+	FString RepairRoot;
+	FHotUpdateManifest ActiveManifest;
+	FHotUpdateStageSnapshot StageSnapshot;
 	void InitializeDownloader(const UHotUpdateSettings& Settings);
-	void RestoreLocalPackages();
+	void RestoreLocalPackages(int32 RecordIndex = 0);
 	void ScheduleAutoCheck();
 	void CancelAutoCheck();
 	void StopActiveWork();
@@ -172,6 +206,7 @@ private:
 		FHotUpdateVersionCheckResult& OutResult);
 
 	friend class FHotUpdateIncrementalDownloadTest;
+	friend class FHotUpdateEntryGuardTest;
 
 	// == Flow 控制 ==
 
@@ -190,6 +225,8 @@ private:
 	void StepApply(FControlFlowNodeRef FlowHandle);
 	void OnFlowComplete();
 	void OnFlowCancel();
+
+	TSharedPtr<class IHttpRequest> VersionRequest;
 
 	// == HTTP 回调 ==
 
@@ -250,6 +287,7 @@ private:
 		TSharedPtr<FControlFlowNode> LatestFlowHandle;
 		TSharedPtr<FControlFlowNode> ManifestFlowHandle;
 		TSharedPtr<FControlFlowNode> DownloadFlowHandle;
+		TSharedPtr<FControlFlowNode> ApplyFlowHandle;
 		FString LatestJsonResponse;
 		FString ManifestUrl;
 		FString ManifestJsonBody;
@@ -264,6 +302,7 @@ private:
 			LatestFlowHandle.Reset();
 			ManifestFlowHandle.Reset();
 			DownloadFlowHandle.Reset();
+			ApplyFlowHandle.Reset();
 			LatestJsonResponse.Empty();
 			ManifestUrl.Empty();
 			ManifestJsonBody.Empty();

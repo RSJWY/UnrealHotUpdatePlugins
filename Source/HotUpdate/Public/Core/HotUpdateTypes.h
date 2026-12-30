@@ -151,26 +151,25 @@ struct HOTUPDATE_API FHotUpdateVersionInfo
 		Result.VersionString = InVersionString;
 
 		TArray<FString> Parts;
-		InVersionString.ParseIntoArray(Parts, TEXT("."));
-
-		// 验证各部分为有效数字，非数字输入返回 0
-		auto ParseVersionPart = [](const FString& Str) -> int32
+		InVersionString.ParseIntoArray(Parts, TEXT("."), false);
+		if (Parts.Num() < 1 || Parts.Num() > 4) return Result;
+		int32 Values[4] = {};
+		for (int32 Index = 0; Index < Parts.Num(); ++Index)
 		{
-			if (Str.IsEmpty()) return 0;
-			for (int32 i = 0; i < Str.Len(); i++)
+			if (Parts[Index].IsEmpty() || Parts[Index].Len() > 10) return Result;
+			for (TCHAR Character : Parts[Index])
 			{
-				if (!FChar::IsDigit(Str[i])) return 0;
+				if (Character < TEXT('0') || Character > TEXT('9')) return Result;
 			}
-			return FCString::Atoi(*Str);
-		};
-
-		if (Parts.Num() >= 1) Result.MajorVersion = ParseVersionPart(Parts[0]);
-		if (Parts.Num() >= 2) Result.MinorVersion = ParseVersionPart(Parts[1]);
-		if (Parts.Num() >= 3) Result.PatchVersion = ParseVersionPart(Parts[2]);
-		if (Parts.Num() >= 4) Result.BuildNumber = ParseVersionPart(Parts[3]);
-
-		// 至少有一个有效版本部分才标记为有效
-		Result.bIsValid = Parts.Num() >= 1 && !Parts[0].IsEmpty();
+			const int64 Value = FCString::Atoi64(*Parts[Index]);
+			if (Value > MAX_int32) return Result;
+			Values[Index] = static_cast<int32>(Value);
+		}
+		Result.MajorVersion = Values[0];
+		Result.MinorVersion = Values[1];
+		Result.PatchVersion = Values[2];
+		Result.BuildNumber = Values[3];
+		Result.bIsValid = true;
 
 		return Result;
 	}
@@ -350,7 +349,7 @@ struct HOTUPDATE_API FHotUpdateManifest
 
 	/// === 更新包字段 ===
 
-	/// 基础版本号（仅更新包有效）
+	/// 原始程序首包版本；基础发布清单填写自身版本
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HotUpdate")
 	FString BaseVersion;
 
@@ -359,6 +358,10 @@ struct HOTUPDATE_API FHotUpdateManifest
 	/// 容器文件列表（.utoc/.ucas）
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HotUpdate")
 	TArray<FHotUpdateContainerInfo> Containers;
+
+	/// Local immutable installation identifier; never accepted from a server manifest.
+	UPROPERTY()
+	FString InstallId;
 
 	FHotUpdateManifest()
 		: PackageKind(EHotUpdatePackageKind::Base)
@@ -468,4 +471,31 @@ struct HOTUPDATE_API FHotUpdateVersionCheckResult
 		  , IncrementalDownloadSize(0)
 	{
 	}
+};
+
+/** Independent of the update result: a failed request can still leave runnable resources. */
+UENUM(BlueprintType)
+enum class EHotUpdateStage : uint8
+{
+	ReadingBase, CheckingLocal, VerifyingLocal, RestoringLocal, CheckingUpdate,
+	AwaitingConfirmation, Transferring, Paused, VerifyingUpdate, Installing,
+	Fallback, Incomplete, Ready
+};
+
+USTRUCT(BlueprintType)
+struct HOTUPDATE_API FHotUpdateStageSnapshot
+{
+	GENERATED_BODY()
+	UPROPERTY(BlueprintReadOnly, Category="HotUpdate")
+	EHotUpdateStage Stage = EHotUpdateStage::ReadingBase;
+	UPROPERTY(BlueprintReadOnly, Category="HotUpdate")
+	FString Message;
+	UPROPERTY(BlueprintReadOnly, Category="HotUpdate")
+	int64 Completed = 0;
+	UPROPERTY(BlueprintReadOnly, Category="HotUpdate")
+	int64 Total = 0;
+	UPROPERTY(BlueprintReadOnly, Category="HotUpdate")
+	bool bBusy = true;
+	UPROPERTY(BlueprintReadOnly, Category="HotUpdate")
+	bool bResourcesReady = false;
 };

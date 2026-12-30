@@ -1,6 +1,9 @@
 // Copyright czm. All Rights Reserved.
 
 #include "HotUpdateUtils.h"
+#include "GeneralProjectSettings.h"
+#include "Core/HotUpdateTypes.h"
+#include "Misc/ConfigCacheIni.h"
 #include "HotUpdatePackageHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/FileHelper.h"
@@ -394,3 +397,30 @@ FString HotUpdateUtils::RemapLegacyBuildPath(const FString& Path)
 }
 
 #undef LOCTEXT_NAMESPACE
+
+bool HotUpdateUtils::ApplyProjectVersion(const FString& Version, FString& Error)
+{
+	if (!IsInGameThread() || !FHotUpdateVersionInfo::FromString(Version).bIsValid)
+	{
+		Error = TEXT("版本号应为 1 到 4 段非负整数，例如 1.0.0；请在游戏线程应用。");
+		return false;
+	}
+	UGeneralProjectSettings* Settings = GetMutableDefault<UGeneralProjectSettings>();
+	const FString Filename = Settings->GetDefaultConfigFilename();
+	FConfigFile Config;
+	if (!FPaths::FileExists(Filename)) { Error = TEXT("无法读取项目配置: ") + Filename; return false; }
+	Config.Read(Filename);
+	Config.SetString(TEXT("/Script/EngineSettings.GeneralProjectSettings"), TEXT("ProjectVersion"), *Version);
+	if (!Config.Write(Filename)) { Error = TEXT("无法保存项目版本，请检查配置文件写入权限: ") + Filename; return false; }
+	FConfigFile Saved;
+	FString Persisted;
+	Saved.Read(Filename);
+	if (!Saved.GetString(TEXT("/Script/EngineSettings.GeneralProjectSettings"), TEXT("ProjectVersion"), Persisted) || Persisted != Version)
+	{
+		Error = TEXT("项目版本写入后校验失败");
+		return false;
+	}
+	Settings->ProjectVersion = Version;
+	GConfig->SetString(TEXT("/Script/EngineSettings.GeneralProjectSettings"), TEXT("ProjectVersion"), *Version, GGameIni);
+	return true;
+}

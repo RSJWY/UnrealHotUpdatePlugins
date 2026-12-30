@@ -1,4 +1,4 @@
-﻿// Copyright czm. All Rights Reserved.
+// Copyright czm. All Rights Reserved.
 
 #include "HotUpdatePatchPackageBuilder.h"
 #include "HotUpdatePackageHelper.h"
@@ -966,7 +966,13 @@ bool FHotUpdatePatchPackageBuilder::BuildAndRegisterManifest(FPatchBuildContext&
 	// 生成 Manifest
 	UpdateProgress(TEXT("生成 Manifest"), TEXT(""), 0, 0);
 
-	CurrentConfig.BaseVersion = Ctx.ActualBaseVersion;
+	CurrentConfig.BaseVersion = BaseManifest.BaseVersion.IsEmpty() && BaseManifest.PackageKind == EHotUpdatePackageKind::Base
+		? BaseManifest.VersionInfo.ToString() : BaseManifest.BaseVersion;
+	if (!FHotUpdateVersionInfo::FromString(CurrentConfig.BaseVersion).bIsValid)
+	{
+		CurrentResult = MakeErrorResult(TEXT("基准清单缺少原始首包关联，请重新构建首包"));
+		return false;
+	}
 
 	FString ManifestPath = FPaths::Combine(Ctx.OutputDir, TEXT("manifest.json"));
 
@@ -985,7 +991,9 @@ bool FHotUpdatePatchPackageBuilder::BuildAndRegisterManifest(FPatchBuildContext&
 	FHotUpdateEditorVersionInfo VersionInfo;
 	VersionInfo.VersionString = CurrentConfig.PatchVersion;
 	VersionInfo.PackageKind = EHotUpdatePackageKind::Patch;
-	VersionInfo.BaseVersion = CurrentConfig.BaseVersion;
+	// The editor registry retains the immediate build dependency for deletion protection.
+	// Runtime manifests above associate every patch with the original program base.
+	VersionInfo.BaseVersion = Ctx.ActualBaseVersion;
 	VersionInfo.Platform = CurrentConfig.Platform;
 	VersionInfo.CreatedTime = FDateTime::Now();
 	VersionInfo.FileManifestPath = FPaths::Combine(Ctx.OutputDir, TEXT("filemanifest.json"));

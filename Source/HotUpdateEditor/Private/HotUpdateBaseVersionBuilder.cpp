@@ -3,6 +3,7 @@
 #include "HotUpdateBaseVersionBuilder.h"
 #include "HotUpdatePackageHelper.h"
 #include "Core/HotUpdateFileUtils.h"
+#include "Core/HotUpdateIntegrity.h"
 #include "Core/HotUpdateSettings.h"
 #include "HotUpdateEditor.h"
 #include "HotUpdateVersionManager.h"
@@ -12,6 +13,7 @@
 #include "HotUpdateChunkManager.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/FileHelper.h"
 #include "Misc/MonitoredProcess.h"
 #include "JsonObjectConverter.h"
@@ -58,7 +60,6 @@ FString FHotUpdateBaseVersionBuilder::GetDefaultOutputDirectory()
 
 void FHotUpdateBaseVersionBuilder::BuildBaseVersion(const FHotUpdateBaseVersionBuildConfig& Config)
 {
-	CurrentConfig = Config;
 	
 	// 检查是否有正在运行的构建任务
 	// 如果 bIsBuilding 为 true 但 BuildTask 已经完成，说明之前的构建异常终止，需要重置状态
@@ -79,12 +80,16 @@ void FHotUpdateBaseVersionBuilder::BuildBaseVersion(const FHotUpdateBaseVersionB
 		}
 	}
 
-	if (Config.VersionString.IsEmpty())
+	CurrentConfig = Config;
+	FString VersionError;
+	if (!HotUpdateUtils::ApplyProjectVersion(Config.VersionString, VersionError))
 	{
-		FHotUpdateBaseVersionBuildResult Result;
-		Result.bSuccess = false;
-		Result.ErrorMessage = TEXT("版本号不能为空");
-		OnBuildComplete.Broadcast(Result);
+		BroadcastBuildResult(MakeErrorResult(VersionError));
+		return;
+	}
+	if (CurrentConfig.MinimalPackageConfig.bEnableMinimalPackage && CurrentConfig.MinimalPackageConfig.WhitelistDirectories.IsEmpty())
+	{
+		BroadcastBuildResult(MakeErrorResult(TEXT("最小包必须配置启动资源白名单")));
 		return;
 	}
 
@@ -239,6 +244,38 @@ void FHotUpdateBaseVersionBuilder::ExecuteBuildInternal()
 
 	UpdateProgress(TEXT("准备构建环境"), 0.05f, TEXT("正在准备构建环境..."));
 
+	// Per-build input consumed only with -HotUpdateBasePackage. Never used by runtime in the editor.
+	const FString IdentityPath = FPaths::ProjectIntermediateDir() / TEXT("HotUpdateBasePackage.json");
+	const FString MinimalConfigPath = FPaths::ProjectIntermediateDir() / TEXT("MinimalPackageConfig.json");
+	ON_SCOPE_EXIT
+	{
+		IFileManager::Get().Delete(*IdentityPath);
+		IFileManager::Get().Delete(*MinimalConfigPath);
+	};
+	TSharedRef<FJsonObject> Identity = MakeShared<FJsonObject>();
+	Identity->SetNumberField(TEXT("formatVersion"), 1);
+	Identity->SetStringField(TEXT("baseVersion"), CurrentConfig.VersionString);
+	Identity->SetStringField(TEXT("platform"), HotUpdateUtils::GetPlatformString(CurrentConfig.Platform));
+	Identity->SetBoolField(TEXT("minimalPackage"), CurrentConfig.MinimalPackageConfig.bEnableMinimalPackage);
+	Identity->SetArrayField(TEXT("requiredContainers"), TArray<TSharedPtr<FJsonValue>>());
+	FString IdentityJson;
+	FJsonSerializer::Serialize(Identity, TJsonWriterFactory<>::Create(&IdentityJson));
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(IdentityPath), true);
+	if (!FFileHelper::SaveStringToFile(IdentityJson, *IdentityPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+	{
+		bIsBuilding = false;
+		BroadcastBuildResult(MakeErrorResult(TEXT("无法生成首包身份信息")));
+		return;
+	}
+	// Isolate consecutive builds from stripped containers left by an earlier package.
+	const FString ReleasePaks = FHotUpdateVersionManager::GetVersionDir(CurrentConfig.VersionString, CurrentConfig.Platform, CurrentConfig.AndroidTextureFormat) / TEXT("Paks");
+	if (IFileManager::Get().DirectoryExists(*ReleasePaks) && !IFileManager::Get().DeleteDirectory(*ReleasePaks, false, true))
+	{
+		bIsBuilding = false;
+		BroadcastBuildResult(MakeErrorResult(TEXT("无法清理上次构建的热更容器")));
+		return;
+	}
+
 	// 2. 写入最小包配置
 	if (CurrentConfig.MinimalPackageConfig.bEnableMinimalPackage)
 	{
@@ -310,7 +347,9 @@ void FHotUpdateBaseVersionBuilder::ExecuteBuildInternal()
 	{
 		if (!SaveResourceHashesInGameThread())
 		{
-			UE_LOG(LogHotUpdateEditor, Warning, TEXT("保存资源Hash清单失败，但构建成功"));
+			bIsBuilding = false;
+			BroadcastBuildResult(MakeErrorResult(TEXT("发布清单生成失败")));
+			return;
 		}
 	}
 	else
@@ -328,10 +367,12 @@ void FHotUpdateBaseVersionBuilder::ExecuteBuildInternal()
 			SaveResultPromise.SetValue(bSuccess);
 		});
 		TFuture<bool> SaveFuture = SaveResultPromise.GetFuture();
-		SaveFuture.WaitFor(FTimespan::FromSeconds(60));
+		SaveFuture.Wait();
 		if (!SaveFuture.IsReady() || !SaveFuture.Get())
 		{
-			UE_LOG(LogHotUpdateEditor, Warning, TEXT("保存资源Hash清单失败或超时，但构建成功"));
+			bIsBuilding = false;
+			BroadcastBuildResult(MakeErrorResult(TEXT("发布清单生成失败")));
+			return;
 		}
 	}
 
@@ -406,7 +447,8 @@ FString FHotUpdateBaseVersionBuilder::GenerateUATCommand()
 	Params += FString::Printf(TEXT(" -targetplatform=%s"), *PlatformName);
 	Params += FString::Printf(TEXT(" -clientconfig=%s"), *BuildConfig);
 	Params += FString::Printf(TEXT(" -archivedirectory=\"%s\""), *OutputDir);
-	Params += TEXT(" -noP4");
+	Params += TEXT(" -noP4 -HotUpdateBasePackage");
+	Params += FString::Printf(TEXT(" -ScriptsForProject=\"%s\""), *ProjectPath);
 
 	// 完整打包：Cook + Build + Stage + Pak + Archive
 	Params += TEXT(" -cook");
@@ -424,7 +466,6 @@ FString FHotUpdateBaseVersionBuilder::GenerateUATCommand()
 		CurrentConfig.MinimalPackageConfig.WhitelistDirectories.Num() > 0)
 	{
 		Params += TEXT(" -generateChunks");
-		Params += FString::Printf(TEXT(" -ScriptsForProject=\"%s\""), *ProjectPath);  // 加载项目的自动化脚本（StripExtraPakChunks）
 		Params += TEXT(" -MinimalPackage");
 		// 热更资源输出目录（pakchunk1+ 移到此目录，与 manifest 同级）
 		// 传版本根目录（不含平台），StripExtraPakChunks 会将 staging 子目录结构保留
@@ -905,6 +946,54 @@ bool FHotUpdateBaseVersionBuilder::SaveResourceHashesInGameThread()
 		return false;
 	}
 
+	if (CurrentConfig.MinimalPackageConfig.bEnableMinimalPackage && ContainerInfos.IsEmpty())
+	{
+		UE_LOG(LogHotUpdateEditor, Error, TEXT("最小包没有生成可发布的必要容器"));
+		return false;
+	}
+	if (CurrentConfig.Platform == EHotUpdatePlatform::Windows)
+	{
+		FString EmbeddedJson, EmbeddedVersion;
+		bool bEmbeddedMinimal = false;
+		TSharedPtr<FJsonObject> Embedded;
+		const FString EmbeddedPath = PlatformDir / FPaths::GetBaseFilename(FPaths::GetProjectFilePath()) / TEXT("HotUpdate/BasePackage.json");
+		if (!FFileHelper::LoadFileToString(EmbeddedJson, *EmbeddedPath)) return false;
+		TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(EmbeddedJson);
+		if (!FJsonSerializer::Deserialize(Reader, Embedded) || !Embedded.IsValid()
+			|| !Embedded->TryGetStringField(TEXT("baseVersion"), EmbeddedVersion) || EmbeddedVersion != CurrentConfig.VersionString
+			|| !Embedded->TryGetBoolField(TEXT("minimalPackage"), bEmbeddedMinimal) || bEmbeddedMinimal != CurrentConfig.MinimalPackageConfig.bEnableMinimalPackage)
+		{
+			UE_LOG(LogHotUpdateEditor, Error, TEXT("产物首包身份缺失或与构建配置不一致，请检查 UAT staging 脚本接入"));
+			return false;
+		}
+		const TArray<TSharedPtr<FJsonValue>>* Required = nullptr;
+		const TSharedPtr<FJsonObject>* FileMap = nullptr;
+		if (!Embedded->TryGetArrayField(TEXT("requiredContainers"), Required)
+			|| !Embedded->TryGetObjectField(TEXT("requiredContainerFiles"), FileMap)) return false;
+		TArray<FString> Names;
+		TMap<FString, TArray<FString>> RequiredFiles;
+		for (const TSharedPtr<FJsonValue>& Value : *Required)
+		{
+			FString Name;
+			if (!Value->TryGetString(Name)) return false;
+			Names.Add(Name);
+			const TArray<TSharedPtr<FJsonValue>>* Files = nullptr;
+			if (!(*FileMap)->TryGetArrayField(Name, Files)) return false;
+			for (const TSharedPtr<FJsonValue>& File : *Files) RequiredFiles.FindOrAdd(Name).Add(File->AsString());
+		}
+		FHotUpdateManifest Manifest;
+		Manifest.BaseVersion = CurrentConfig.VersionString;
+		Manifest.VersionInfo = FHotUpdateVersionInfo::FromString(CurrentConfig.VersionString);
+		Manifest.VersionInfo.Platform = HotUpdateUtils::GetPlatformString(CurrentConfig.Platform);
+		Manifest.Containers = ContainerInfos;
+		FString Error;
+		if (!HotUpdateIntegrity::ValidateManifest(Manifest, Manifest.VersionInfo, Names, bEmbeddedMinimal, Error, &RequiredFiles))
+		{
+			UE_LOG(LogHotUpdateEditor, Error, TEXT("首包必要资源与发布清单不一致: %s"), *Error);
+			return false;
+		}
+	}
+
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("收集了 %d 个容器"), ContainerInfos.Num());
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("版本目录: %s"), *VersionDir);
 
@@ -1101,6 +1190,7 @@ bool FHotUpdateBaseVersionBuilder::CollectContainerFiles(
 		ContainerInfo.PakFile.Size = IFileManager::Get().FileSize(*PakFile);
 		ContainerInfo.PakFile.Hash = UHotUpdateFileUtils::CalculateFileHash(PakFile);
 		AddAdditionalFile(ContainerInfo, FPaths::ChangeExtension(PakFile, TEXT("sig")));
+		AddAdditionalFile(ContainerInfo, FPaths::ChangeExtension(PakFile, TEXT("bin")));
 		const FString ContainerStem = FPaths::ChangeExtension(UcasFile, TEXT(""));
 		for (int32 PartitionIndex = 1; ; ++PartitionIndex)
 		{
@@ -1130,6 +1220,7 @@ bool FHotUpdateBaseVersionBuilder::CollectContainerFiles(
 		ContainerInfo.PakFile.Hash = UHotUpdateFileUtils::CalculateFileHash(PakFile);
 		ContainerInfo.ContainerType = ContainerType;
 		AddAdditionalFile(ContainerInfo, FPaths::ChangeExtension(PakFile, TEXT("sig")));
+		AddAdditionalFile(ContainerInfo, FPaths::ChangeExtension(PakFile, TEXT("bin")));
 
 		OutContainerInfos.Add(ContainerInfo);
 	}
@@ -1143,6 +1234,7 @@ bool FHotUpdateBaseVersionBuilder::BuildManifestJson(
 	TArray<TSharedPtr<FJsonValue>>& OutChunksArray) const
 {
 	TSharedPtr<FJsonObject> RootObject = MakeShareable(new FJsonObject);
+	RootObject->SetStringField(TEXT("baseVersion"), CurrentConfig.VersionString);
 
 	// 版本信息
 	OutVersionObject = MakeShareable(new FJsonObject);
@@ -1219,6 +1311,7 @@ bool FHotUpdateBaseVersionBuilder::BuildFileManifestJson(
 	const TArray<FHotUpdateResolvedAssetInfo>& PatchAssets)
 {
 	const TSharedPtr<FJsonObject> FileManifestObj = MakeShareable(new FJsonObject);
+	FileManifestObj->SetStringField(TEXT("baseVersion"), VersionObject->GetStringField(TEXT("version")));
 	FileManifestObj->SetObjectField(TEXT("version"), VersionObject);
 	FileManifestObj->SetArrayField(TEXT("containers"), ChunksArray);
 

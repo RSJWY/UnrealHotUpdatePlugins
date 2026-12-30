@@ -33,6 +33,10 @@ public:
 	/// 保存 Manifest 到本地缓存
 	bool SaveLocalManifest(const FHotUpdateManifest& Manifest);
 
+	bool CommitInstallation(const FHotUpdateManifest& Manifest);
+	TArray<FString> GetInstallationRecords() const;
+	FString GetInstallationRoot(const FHotUpdateManifest& Manifest) const;
+
 	// == 路径获取 ==
 
 	/// 获取版本文件路径

@@ -37,11 +37,14 @@ public:
 
 private:
 	friend class FHotUpdateLauncherErrorTest;
+	friend class FHotUpdateEntryGuardTest;
 
 	void BuildLayout();
 
 	UFUNCTION()
 	void HandleStateChanged(EHotUpdateState NewState);
+	UFUNCTION()
+	void HandleStageChanged(const FHotUpdateStageSnapshot& Snapshot);
 
 	UFUNCTION()
 	void HandleDownloadProgress(const FHotUpdateProgress& Progress);
@@ -71,6 +74,8 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTextBlock> CurrentVersionText;
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> BaseVersionText;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UTextBlock> LatestVersionText;

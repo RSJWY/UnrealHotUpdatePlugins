@@ -10,6 +10,7 @@
  */
 namespace HotUpdateUtils
 {
+	HOTUPDATEEDITOR_API bool ApplyProjectVersion(const FString& Version, FString& Error);
 	/**
 	 * 将平台枚举转换为显示名称字符串
 	 * @param Platform 平台枚举值

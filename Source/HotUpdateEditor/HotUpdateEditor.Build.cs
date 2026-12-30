@@ -38,7 +38,9 @@ public class HotUpdateEditor : ModuleRules
 			"Json",
 			"PakFile",
 			"AssetTools",
-			"DeveloperToolSettings"
+			"DeveloperToolSettings",
+			"EngineSettings",
+			"UMG"
 		});
 	}
 }
