@@ -142,4 +142,65 @@ bool FHotUpdateVersionTreeSearchTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHotUpdateVersionTreeDependentsTest, "HotUpdate.Editor.VersionManagement.DependentVersions",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FHotUpdateVersionTreeDependentsTest::RunTest(const FString& Parameters)
+{
+	using namespace HotUpdateVersionTreeTests;
+	FHotUpdateVersionTreeModel Model;
+	Model.Rebuild({
+		MakeVersion(TEXT("base"), nullptr, 1),
+		MakeVersion(TEXT("patch-a"), TEXT("base"), 2),
+		MakeVersion(TEXT("patch-b"), TEXT("patch-a"), 3),
+		MakeVersion(TEXT("other"), nullptr, 4),
+		MakeVersion(TEXT("other-patch"), TEXT("other"), 5),
+		MakeVersion(TEXT("cycle-a"), TEXT("cycle-b"), 6),
+		MakeVersion(TEXT("cycle-b"), TEXT("cycle-a"), 7)
+	});
+	const TArray<FString> BaseDependents = Model.GetDependentVersions(TEXT("base"));
+	TestEqual(TEXT("Direct and transitive dependents found"), BaseDependents.Num(), 2);
+	TestTrue(TEXT("Dependents sorted"), BaseDependents.Contains(TEXT("patch-a")) && BaseDependents.Contains(TEXT("patch-b")));
+	TestTrue(TEXT("Leaf version has no dependents"), Model.GetDependentVersions(TEXT("patch-b")).IsEmpty());
+	const TArray<FString> CycleDependents = Model.GetDependentVersions(TEXT("cycle-a"));
+	TestEqual(TEXT("Cycle terminates without listing self"), CycleDependents.Num(), 1);
+	if (CycleDependents.Num() == 1)
+	{
+		TestEqual(TEXT("Only cycle peer listed"), CycleDependents[0], FString(TEXT("cycle-b")));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHotUpdateVersionTreeMultiPlatformTest, "HotUpdate.Editor.VersionManagement.MultiPlatformIsolation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FHotUpdateVersionTreeMultiPlatformTest::RunTest(const FString& Parameters)
+{
+	using namespace HotUpdateVersionTreeTests;
+	const auto WithPlatform = [](FHotUpdateVersionSelectItem Item, EHotUpdatePlatform Platform)
+	{
+		Item.Platform = Platform;
+		return Item;
+	};
+	FHotUpdateVersionTreeModel Model;
+	Model.Rebuild({
+		WithPlatform(MakeVersion(TEXT("1.0.0"), nullptr, 1), EHotUpdatePlatform::Windows),
+		WithPlatform(MakeVersion(TEXT("1.0.1"), TEXT("1.0.0"), 2), EHotUpdatePlatform::Windows),
+		WithPlatform(MakeVersion(TEXT("1.0.0"), nullptr, 3), EHotUpdatePlatform::Android),
+		WithPlatform(MakeVersion(TEXT("2.0.0"), TEXT("1.0.0"), 4), EHotUpdatePlatform::Android),
+		WithPlatform(MakeVersion(TEXT("1.0.1"), TEXT("1.0.0"), 5), EHotUpdatePlatform::Android)
+	});
+	TestEqual(TEXT("Same version string on two platforms creates two roots"), Model.Roots.Num(), 2);
+	TestEqual(TEXT("All platform entries counted"), Model.BaseCount + Model.PatchCount, 5);
+	TestTrue(TEXT("Windows chain resolves within Windows"), Model.GetChain(TEXT("1.0.1"), EHotUpdatePlatform::Windows).IsComplete());
+	TestEqual(TEXT("Windows base only has Windows dependents"), Model.GetDependentVersions(TEXT("1.0.0"), EHotUpdatePlatform::Windows).Num(), 1);
+	const TArray<FString> AndroidDependents = Model.GetDependentVersions(TEXT("1.0.0"), EHotUpdatePlatform::Android);
+	TestEqual(TEXT("Android base only has Android dependents"), AndroidDependents.Num(), 2);
+	const TSharedPtr<FHotUpdateVersionTreeItem> WinItem = Model.FindVersion(TEXT("1.0.0"), EHotUpdatePlatform::Windows);
+	const TSharedPtr<FHotUpdateVersionTreeItem> AndroidItem = Model.FindVersion(TEXT("1.0.0"), EHotUpdatePlatform::Android);
+	TestTrue(TEXT("Windows base lookup returns Windows item"), WinItem.IsValid() && WinItem->Version->Platform == EHotUpdatePlatform::Windows);
+	TestTrue(TEXT("Android base lookup returns Android item"), AndroidItem.IsValid() && AndroidItem->Version->Platform == EHotUpdatePlatform::Android);
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

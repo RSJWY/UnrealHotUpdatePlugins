@@ -261,8 +261,13 @@ struct HOTUPDATEEDITOR_API FHotUpdateVersionSelectItem
 	UPROPERTY(BlueprintReadOnly, Category = "Version")
 	FDateTime CreatedTime;
 
+	/// 所属平台（用于跨平台展示时区分同名版本）
+	UPROPERTY(BlueprintReadOnly, Category = "Version")
+	EHotUpdatePlatform Platform;
+
 	FHotUpdateVersionSelectItem()
 		: PackageKind(EHotUpdatePackageKind::Base)
+		, Platform(EHotUpdatePlatform::Windows)
 	{
 	}
 };

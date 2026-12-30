@@ -32,8 +32,11 @@ class FHotUpdateVersionTreeModel
 public:
 	void Rebuild(const TArray<FHotUpdateVersionSelectItem>& Versions);
 	void ApplyFilter(const FString& SearchText);
-	FHotUpdateVersionChain GetChain(const FString& VersionString) const;
-	TSharedPtr<FHotUpdateVersionTreeItem> FindVersion(const FString& VersionString) const;
+	static FString MakeVersionKey(const FString& VersionString, EHotUpdatePlatform Platform);
+	FHotUpdateVersionChain GetChain(const FString& VersionString, EHotUpdatePlatform Platform = EHotUpdatePlatform::Windows) const;
+	/** 获取同平台内直接或间接以该版本为构建基准的其他版本（按版本号排序）。 */
+	TArray<FString> GetDependentVersions(const FString& VersionString, EHotUpdatePlatform Platform = EHotUpdatePlatform::Windows) const;
+	TSharedPtr<FHotUpdateVersionTreeItem> FindVersion(const FString& VersionString, EHotUpdatePlatform Platform = EHotUpdatePlatform::Windows) const;
 	bool IsVisible(const TSharedPtr<FHotUpdateVersionTreeItem>& Item) const;
 
 	TArray<TSharedPtr<FHotUpdateVersionTreeItem>> Roots;

@@ -5,7 +5,14 @@
 
 FString FHotUpdateVersionTreeItem::GetKey() const
 {
-	return Version.IsValid() ? TEXT("Base:") + Version->VersionString : TEXT("Unresolved");
+	return Version.IsValid()
+		? TEXT("Base:") + FHotUpdateVersionTreeModel::MakeVersionKey(Version->VersionString, Version->Platform)
+		: TEXT("Unresolved");
+}
+
+FString FHotUpdateVersionTreeModel::MakeVersionKey(const FString& VersionString, EHotUpdatePlatform Platform)
+{
+	return FString::Printf(TEXT("%d:%s"), static_cast<int32>(Platform), *VersionString);
 }
 
 void FHotUpdateVersionTreeModel::Rebuild(const TArray<FHotUpdateVersionSelectItem>& Versions)
@@ -19,7 +26,7 @@ void FHotUpdateVersionTreeModel::Rebuild(const TArray<FHotUpdateVersionSelectIte
 	{
 		TSharedPtr<FHotUpdateVersionTreeItem> Item = MakeShared<FHotUpdateVersionTreeItem>();
 		Item->Version = MakeShared<FHotUpdateVersionSelectItem>(Version);
-		ItemsByVersion.Add(Version.VersionString, Item);
+		ItemsByVersion.Add(MakeVersionKey(Version.VersionString, Version.Platform), Item);
 	}
 
 	TSharedPtr<FHotUpdateVersionTreeItem> Unresolved;
@@ -34,10 +41,10 @@ void FHotUpdateVersionTreeModel::Rebuild(const TArray<FHotUpdateVersionSelectIte
 		}
 
 		++PatchCount;
-		const FHotUpdateVersionChain Chain = GetChain(Pair.Key);
+		const FHotUpdateVersionChain Chain = GetChain(Item->Version->VersionString, Item->Version->Platform);
 		if (Chain.IsComplete() && !Chain.Versions.IsEmpty())
 		{
-			ItemsByVersion.FindChecked(Chain.Versions[0])->Children.Add(Item);
+			ItemsByVersion.FindChecked(MakeVersionKey(Chain.Versions[0], Item->Version->Platform))->Children.Add(Item);
 		}
 		else
 		{
@@ -55,7 +62,11 @@ void FHotUpdateVersionTreeModel::Rebuild(const TArray<FHotUpdateVersionSelectIte
 		{
 			return A->Version->CreatedTime > B->Version->CreatedTime;
 		}
-		return A->Version->VersionString > B->Version->VersionString;
+		if (A->Version->VersionString != B->Version->VersionString)
+		{
+			return A->Version->VersionString > B->Version->VersionString;
+		}
+		return A->Version->Platform < B->Version->Platform;
 	};
 	Roots.Sort(NewestFirst);
 	if (Unresolved.IsValid())
@@ -94,7 +105,7 @@ void FHotUpdateVersionTreeModel::ApplyFilter(const FString& SearchText)
 	}
 }
 
-FHotUpdateVersionChain FHotUpdateVersionTreeModel::GetChain(const FString& VersionString) const
+FHotUpdateVersionChain FHotUpdateVersionTreeModel::GetChain(const FString& VersionString, EHotUpdatePlatform Platform) const
 {
 	FHotUpdateVersionChain Chain;
 	TSet<FString> Visited;
@@ -107,7 +118,7 @@ FHotUpdateVersionChain FHotUpdateVersionTreeModel::GetChain(const FString& Versi
 			break;
 		}
 		Visited.Add(CurrentVersion);
-		const TSharedPtr<FHotUpdateVersionTreeItem> Item = FindVersion(CurrentVersion);
+		const TSharedPtr<FHotUpdateVersionTreeItem> Item = FindVersion(CurrentVersion, Platform);
 		if (!Item.IsValid())
 		{
 			Chain.bMissingVersion = true;
@@ -125,9 +136,25 @@ FHotUpdateVersionChain FHotUpdateVersionTreeModel::GetChain(const FString& Versi
 	return Chain;
 }
 
-TSharedPtr<FHotUpdateVersionTreeItem> FHotUpdateVersionTreeModel::FindVersion(const FString& VersionString) const
+TArray<FString> FHotUpdateVersionTreeModel::GetDependentVersions(const FString& VersionString, EHotUpdatePlatform Platform) const
 {
-	return ItemsByVersion.FindRef(VersionString);
+	TArray<FString> Dependents;
+	for (const auto& Pair : ItemsByVersion)
+	{
+		const FHotUpdateVersionSelectItem& ItemVersion = *Pair.Value->Version;
+		if (ItemVersion.Platform == Platform && ItemVersion.VersionString != VersionString
+			&& GetChain(ItemVersion.VersionString, Platform).Versions.Contains(VersionString))
+		{
+			Dependents.Add(ItemVersion.VersionString);
+		}
+	}
+	Dependents.Sort();
+	return Dependents;
+}
+
+TSharedPtr<FHotUpdateVersionTreeItem> FHotUpdateVersionTreeModel::FindVersion(const FString& VersionString, EHotUpdatePlatform Platform) const
+{
+	return ItemsByVersion.FindRef(MakeVersionKey(VersionString, Platform));
 }
 
 bool FHotUpdateVersionTreeModel::IsVisible(const TSharedPtr<FHotUpdateVersionTreeItem>& Item) const

@@ -155,6 +155,7 @@ TArray<FHotUpdateVersionSelectItem> FHotUpdateVersionManager::GetSelectableVersi
 			FHotUpdateVersionSelectItem Item;
 			Item.VersionString = Info->VersionString;
 			Item.PackageKind = Info->PackageKind;
+			Item.Platform = Info->Platform;
 			Item.BaseVersion = Info->BaseVersion;
 			Item.FileManifestPath = Info->FileManifestPath;
 			Item.CreatedTime = Info->CreatedTime;

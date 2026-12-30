@@ -33,10 +33,27 @@
 #define LOCTEXT_NAMESPACE "HotUpdateVersionManagementPanel"
 
 static const FName ColumnVersion("Version");
+static const FName ColumnPlatform("Platform");
 static const FName ColumnKind("Kind");
 static const FName ColumnBaseVersion("BaseVersion");
 static const FName ColumnCreatedTime("CreatedTime");
 static const FName ColumnAction("Action");
+
+namespace
+{
+	// 仅用于面板下拉框与本地视图状态，不写入版本注册表（注册表平台索引须与 EHotUpdatePlatform 保持一致）。
+	constexpr EHotUpdatePlatform AllPlatformsOption = static_cast<EHotUpdatePlatform>(255);
+
+	bool IsAllPlatformsValue(const EHotUpdatePlatform Platform)
+	{
+		return static_cast<uint8>(Platform) == static_cast<uint8>(AllPlatformsOption);
+	}
+
+	FString GetPlatformSectionSuffix(const EHotUpdatePlatform Platform)
+	{
+		return IsAllPlatformsValue(Platform) ? TEXT("All") : HotUpdateUtils::GetPlatformString(Platform);
+	}
+}
 
 class SHotUpdateVersionTreeRow : public SMultiColumnTableRow<TSharedPtr<FHotUpdateVersionTreeItem>>
 {
@@ -82,6 +99,11 @@ public:
 					.Text(FText::Format(LOCTEXT("PatchCount", "{0} 个热更"), FText::AsNumber(Item->Children.Num())))
 					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 				];
+		}
+		if (ColumnName == ColumnPlatform)
+		{
+			return SNew(STextBlock).Text(Version.IsValid()
+				? FText::FromString(HotUpdateUtils::GetPlatformString(Version->Platform)) : LOCTEXT("None", "—"));
 		}
 		if (ColumnName == ColumnKind)
 		{
@@ -137,6 +159,7 @@ void SHotUpdateVersionManagementPanel::Construct(const FArguments& InArgs)
 	{
 		PlatformOptions.Add(MakeShared<EHotUpdatePlatform>(Platform));
 	}
+	PlatformOptions.Add(MakeShared<EHotUpdatePlatform>(AllPlatformsOption));
 	SelectedPlatform = PlatformOptions[0];
 	LoadViewStates();
 
@@ -227,6 +250,7 @@ TSharedRef<SWidget> SHotUpdateVersionManagementPanel::CreateVersionList()
 			(
 				SNew(SHeaderRow)
 				+ SHeaderRow::Column(ColumnVersion).DefaultLabel(LOCTEXT("VersionHeader", "版本 / 归属基础包")).FillWidth(1.0f)
+				+ SHeaderRow::Column(ColumnPlatform).DefaultLabel(LOCTEXT("PlatformHeader", "平台")).FixedWidth(90)
 				+ SHeaderRow::Column(ColumnKind).DefaultLabel(LOCTEXT("KindHeader", "类型")).FixedWidth(80)
 				+ SHeaderRow::Column(ColumnBaseVersion).DefaultLabel(LOCTEXT("BaseVersionHeader", "直接基于")).FixedWidth(120)
 				+ SHeaderRow::Column(ColumnCreatedTime).DefaultLabel(LOCTEXT("CreatedTimeHeader", "创建时间")).FixedWidth(160)
@@ -259,7 +283,7 @@ TSharedRef<SWidget> SHotUpdateVersionManagementPanel::CreateSelectionDetails()
 				SNew(STextBlock).Text(this, &SHotUpdateVersionManagementPanel::GetChainText).AutoWrapText(true)
 				.ColorAndOpacity_Lambda([this]() -> FSlateColor
 				{
-					return SelectedVersion.IsValid() && !TreeModel->GetChain(SelectedVersion->VersionString).IsComplete()
+					return SelectedVersion.IsValid() && !TreeModel->GetChain(SelectedVersion->VersionString, SelectedVersion->Platform).IsComplete()
 						? FSlateColor(FLinearColor(0.9f, 0.65f, 0.3f)) : FSlateColor::UseSubduedForeground();
 				})
 			]
@@ -278,6 +302,17 @@ TSharedRef<SWidget> SHotUpdateVersionManagementPanel::CreateSelectionDetails()
 					.ToolTipText(LOCTEXT("CreatePatchTooltip", "打开更新版本页，并选择此版本为打包基准。需要该版本的资源清单。"))
 					.IsEnabled(this, &SHotUpdateVersionManagementPanel::CanCreatePatch)
 					.OnClicked(this, &SHotUpdateVersionManagementPanel::OnCreatePatchClicked)
+				]
+				+ SHorizontalBox::Slot().AutoWidth()
+				[
+					SNew(SButton).Text(LOCTEXT("Delete", "删除版本…"))
+						.ToolTipText(LOCTEXT("DeleteSelectedTooltip", "删除当前选中的版本；如有其他版本依赖它，会先提示依赖列表"))
+						.IsEnabled_Lambda([this]() { return SelectedVersion.IsValid(); })
+						.OnClicked_Lambda([this]()
+						{
+							DeleteVersion(SelectedVersion);
+							return FReply::Handled();
+						})
 				]
 			]
 		];
@@ -307,7 +342,12 @@ void SHotUpdateVersionManagementPanel::OnVersionListSelectionChanged(TSharedPtr<
 	if (!bUpdatingTreeView && SelectInfo != ESelectInfo::Direct)
 	{
 		SelectedVersion = Item.IsValid() ? Item->Version : nullptr;
-		ViewStates.FindOrAdd(*SelectedPlatform).SelectedVersion = SelectedVersion.IsValid() ? SelectedVersion->VersionString : FString();
+		FString StoredKey = SelectedVersion.IsValid() ? SelectedVersion->VersionString : FString();
+		if (SelectedVersion.IsValid() && IsAllPlatforms())
+		{
+			StoredKey = FString::Printf(TEXT("%d|%s"), static_cast<int32>(SelectedVersion->Platform), *SelectedVersion->VersionString);
+		}
+		ViewStates.FindOrAdd(*SelectedPlatform).SelectedVersion = StoredKey;
 		SaveViewStates();
 	}
 }
@@ -347,7 +387,7 @@ void SHotUpdateVersionManagementPanel::ApplyFilter()
 		VersionTreeView->SetItemExpansion(Root, !SearchText.IsEmpty() || State.ExpandedRoots.Contains(Root->GetKey()));
 	}
 	SelectedVersion.Reset();
-	const TSharedPtr<FHotUpdateVersionTreeItem> PreviousItem = TreeModel->FindVersion(State.SelectedVersion);
+	const TSharedPtr<FHotUpdateVersionTreeItem> PreviousItem = FindRememberedVersionItem(State.SelectedVersion);
 	if (PreviousItem.IsValid() && TreeModel->IsVisible(PreviousItem))
 	{
 		SelectedVersion = PreviousItem->Version;
@@ -375,7 +415,7 @@ void SHotUpdateVersionManagementPanel::LoadViewStates()
 	for (const TSharedPtr<EHotUpdatePlatform>& Platform : PlatformOptions)
 	{
 		FPlatformViewState& State = ViewStates.FindOrAdd(*Platform);
-		const FString Section = TEXT("HotUpdate.VersionManagement.") + HotUpdateUtils::GetPlatformString(*Platform);
+		const FString Section = TEXT("HotUpdate.VersionManagement.") + GetPlatformSectionSuffix(*Platform);
 		GConfig->GetBool(*Section, TEXT("Initialized"), State.bInitialized, GEditorPerProjectIni);
 		GConfig->GetString(*Section, TEXT("SelectedVersion"), State.SelectedVersion, GEditorPerProjectIni);
 		TArray<FString> Expanded;
@@ -395,7 +435,7 @@ void SHotUpdateVersionManagementPanel::SaveViewStates() const
 	}
 	for (const auto& Pair : ViewStates)
 	{
-		const FString Section = TEXT("HotUpdate.VersionManagement.") + HotUpdateUtils::GetPlatformString(Pair.Key);
+		const FString Section = TEXT("HotUpdate.VersionManagement.") + GetPlatformSectionSuffix(Pair.Key);
 		GConfig->SetBool(*Section, TEXT("Initialized"), Pair.Value.bInitialized, GEditorPerProjectIni);
 		GConfig->SetString(*Section, TEXT("SelectedVersion"), *Pair.Value.SelectedVersion, GEditorPerProjectIni);
 		GConfig->SetArray(*Section, TEXT("ExpandedRoots"), Pair.Value.ExpandedRoots.Array(), GEditorPerProjectIni);
@@ -404,7 +444,9 @@ void SHotUpdateVersionManagementPanel::SaveViewStates() const
 
 TSharedRef<SWidget> SHotUpdateVersionManagementPanel::GeneratePlatformComboBoxItem(TSharedPtr<EHotUpdatePlatform> Item)
 {
-	return SNew(STextBlock).Text(FText::FromString(HotUpdateUtils::GetPlatformString(*Item)));
+	return SNew(STextBlock).Text(IsAllPlatformsValue(*Item)
+		? LOCTEXT("AllPlatforms", "所有平台")
+		: FText::FromString(HotUpdateUtils::GetPlatformString(*Item)));
 }
 
 void SHotUpdateVersionManagementPanel::OnPlatformSelected(TSharedPtr<EHotUpdatePlatform> Item, ESelectInfo::Type SelectInfo)
@@ -418,6 +460,10 @@ void SHotUpdateVersionManagementPanel::OnPlatformSelected(TSharedPtr<EHotUpdateP
 
 FText SHotUpdateVersionManagementPanel::GetSelectedPlatformText() const
 {
+	if (IsAllPlatforms())
+	{
+		return LOCTEXT("AllPlatforms", "所有平台");
+	}
 	return FText::FromString(HotUpdateUtils::GetPlatformString(*SelectedPlatform));
 }
 
@@ -434,7 +480,19 @@ void SHotUpdateVersionManagementPanel::RefreshVersionList()
 		return;
 	}
 	VersionManager.ReloadRegistry();
-	TreeModel->Rebuild(VersionManager.GetSelectableVersions(*SelectedPlatform));
+	if (IsAllPlatforms())
+	{
+		TArray<FHotUpdateVersionSelectItem> AllVersions;
+		for (EHotUpdatePlatform Platform : { EHotUpdatePlatform::Windows, EHotUpdatePlatform::Android, EHotUpdatePlatform::IOS, EHotUpdatePlatform::Linux })
+		{
+			AllVersions.Append(VersionManager.GetSelectableVersions(Platform));
+		}
+		TreeModel->Rebuild(AllVersions);
+	}
+	else
+	{
+		TreeModel->Rebuild(VersionManager.GetSelectableVersions(*SelectedPlatform));
+	}
 	FPlatformViewState& State = ViewStates.FindOrAdd(*SelectedPlatform);
 	if (!State.bInitialized && !TreeModel->Roots.IsEmpty())
 	{
@@ -442,11 +500,34 @@ void SHotUpdateVersionManagementPanel::RefreshVersionList()
 		State.bInitialized = true;
 		SaveViewStates();
 	}
-	if (!State.SelectedVersion.IsEmpty() && !TreeModel->FindVersion(State.SelectedVersion).IsValid())
+	if (!State.SelectedVersion.IsEmpty() && !FindRememberedVersionItem(State.SelectedVersion).IsValid())
 	{
 		State.SelectedVersion.Empty();
 	}
 	ApplyFilter();
+}
+
+bool SHotUpdateVersionManagementPanel::IsAllPlatforms() const
+{
+	return SelectedPlatform.IsValid() && IsAllPlatformsValue(*SelectedPlatform);
+}
+
+TSharedPtr<FHotUpdateVersionTreeItem> SHotUpdateVersionManagementPanel::FindRememberedVersionItem(const FString& StoredKey) const
+{
+	if (StoredKey.IsEmpty() || !SelectedPlatform.IsValid())
+	{
+		return nullptr;
+	}
+	if (!IsAllPlatforms())
+	{
+		return TreeModel->FindVersion(StoredKey, *SelectedPlatform);
+	}
+	FString PlatformPart, VersionPart;
+	if (StoredKey.Split(TEXT("|"), &PlatformPart, &VersionPart))
+	{
+		return TreeModel->FindVersion(VersionPart, static_cast<EHotUpdatePlatform>(FCString::Atoi(*PlatformPart)));
+	}
+	return nullptr;
 }
 
 FText SHotUpdateVersionManagementPanel::GetSelectionText() const
@@ -455,9 +536,10 @@ FText SHotUpdateVersionManagementPanel::GetSelectionText() const
 	{
 		return LOCTEXT("SelectVersionHint", "选择版本，查看构建基准链和可用操作。");
 	}
-	return FText::Format(LOCTEXT("SelectionDetails", "已选：{0} · {1}"),
+	return FText::Format(LOCTEXT("SelectionDetails", "已选：{0} · {1} · {2}"),
 		FText::FromString(SelectedVersion->VersionString),
-		SelectedVersion->PackageKind == EHotUpdatePackageKind::Base ? LOCTEXT("BasePackage", "基础包") : LOCTEXT("PatchPackage", "热更包"));
+		SelectedVersion->PackageKind == EHotUpdatePackageKind::Base ? LOCTEXT("BasePackage", "基础包") : LOCTEXT("PatchPackage", "热更包"),
+		FText::FromString(HotUpdateUtils::GetPlatformString(SelectedVersion->Platform)));
 }
 
 FText SHotUpdateVersionManagementPanel::GetChainText() const
@@ -466,7 +548,7 @@ FText SHotUpdateVersionManagementPanel::GetChainText() const
 	{
 		return FText::GetEmpty();
 	}
-	const FHotUpdateVersionChain Chain = TreeModel->GetChain(SelectedVersion->VersionString);
+	const FHotUpdateVersionChain Chain = TreeModel->GetChain(SelectedVersion->VersionString, SelectedVersion->Platform);
 	FString ChainText = FString::Join(Chain.Versions, TEXT(" → "));
 	if (Chain.bCycle)
 	{
@@ -488,7 +570,7 @@ FString SHotUpdateVersionManagementPanel::GetVersionDirectory(const FHotUpdateVe
 	{
 		return FPaths::ConvertRelativePathToFull(ManifestDirectory);
 	}
-	return FPaths::ConvertRelativePathToFull(FHotUpdateVersionManager::GetVersionDir(VersionItem.VersionString, *SelectedPlatform));
+	return FPaths::ConvertRelativePathToFull(FHotUpdateVersionManager::GetVersionDir(VersionItem.VersionString, VersionItem.Platform));
 }
 
 void SHotUpdateVersionManagementPanel::OpenVersionDirectory(TSharedPtr<FHotUpdateVersionSelectItem> VersionItem) const
@@ -522,7 +604,7 @@ FReply SHotUpdateVersionManagementPanel::OnCreatePatchClicked()
 {
 	if (CanCreatePatch())
 	{
-		OnCreatePatch.Execute(*SelectedVersion, *SelectedPlatform);
+		OnCreatePatch.Execute(*SelectedVersion, SelectedVersion->Platform);
 	}
 	return FReply::Handled();
 }
@@ -548,19 +630,26 @@ void SHotUpdateVersionManagementPanel::DeleteVersion(TSharedPtr<FHotUpdateVersio
 		return;
 	}
 
-	// 显示确认对话框
-	if (!ShowDeleteConfirmationDialog(VersionItem->VersionString))
+	// 删除始终以版本项自身所属平台为准，避免“所有平台”视图下误删其他平台同名版本。
+	const EHotUpdatePlatform TargetPlatform = VersionItem->Platform;
+
+	// 显示确认对话框（同平台内如有其他版本直接或间接依赖此版本，列出依赖提醒）
+	VersionManager.ReloadRegistry();
+	FHotUpdateVersionTreeModel DependencyModel;
+	DependencyModel.Rebuild(VersionManager.GetSelectableVersions(TargetPlatform));
+	const TArray<FString> DependentVersions = DependencyModel.GetDependentVersions(VersionItem->VersionString, TargetPlatform);
+	if (!ShowDeleteConfirmationDialog(VersionItem->VersionString, TargetPlatform, DependentVersions))
 	{
 		return;
 	}
 
 	// 获取版本目录路径（同时清理尚未迁移的旧目录）
-	const FString VersionDir = FHotUpdateVersionManager::GetVersionDir(VersionItem->VersionString, *SelectedPlatform);
+	const FString VersionDir = FHotUpdateVersionManager::GetVersionDir(VersionItem->VersionString, TargetPlatform);
 	const FString LegacyVersionDir = HotUpdateUtils::GetLegacyVersionRootDir() / VersionItem->VersionString
-		/ HotUpdateUtils::GetPlatformString(*SelectedPlatform);
+		/ HotUpdateUtils::GetPlatformString(TargetPlatform);
 
 	// 执行删除注册表条目
-	bool bSuccess = VersionManager.UnregisterVersion(VersionItem->VersionString, *SelectedPlatform);
+	bool bSuccess = VersionManager.UnregisterVersion(VersionItem->VersionString, TargetPlatform);
 
 	if (bSuccess)
 	{
@@ -577,7 +666,7 @@ void SHotUpdateVersionManagementPanel::DeleteVersion(TSharedPtr<FHotUpdateVersio
 
 		// 显示成功通知
 		FHotUpdateNotificationHelper::ShowNotification(
-			FText::FromString(FString::Printf(TEXT("版本 '%s' 已删除"), *VersionItem->VersionString)),
+			FText::FromString(FString::Printf(TEXT("版本 '%s'（%s）已删除"), *VersionItem->VersionString, *HotUpdateUtils::GetPlatformString(TargetPlatform))),
 			SNotificationItem::CS_Success
 		);
 	}
@@ -626,14 +715,30 @@ void SHotUpdateVersionManagementPanel::DeleteVersionDirectory(const FString& Pla
 	}
 }
 
-bool SHotUpdateVersionManagementPanel::ShowDeleteConfirmationDialog(const FString& VersionString)
+bool SHotUpdateVersionManagementPanel::ShowDeleteConfirmationDialog(const FString& VersionString, EHotUpdatePlatform Platform, const TArray<FString>& DependentVersions)
 {
-	FText DialogText = FText::FromString(
-		FString::Printf(TEXT("确定要删除版本 '%s' 吗？\n\n此操作将移除注册表条目并删除版本文件夹，不可恢复。"),
-			*VersionString)
-	);
+	const FString PlatformText = HotUpdateUtils::GetPlatformString(Platform);
+	FString DialogMessage;
+	if (!DependentVersions.IsEmpty())
+	{
+		const int32 MaxListed = 20;
+		TArray<FString> Listed(DependentVersions.GetData(), FMath::Min(DependentVersions.Num(), MaxListed));
+		FString DependencyList = FString::Join(Listed, TEXT("\n"));
+		if (DependentVersions.Num() > MaxListed)
+		{
+			DependencyList += FString::Printf(TEXT("\n…等共 %d 个版本"), DependentVersions.Num());
+		}
+		DialogMessage = FString::Printf(
+			TEXT("警告：%s 平台有 %d 个版本直接或间接依赖版本 '%s'：\n\n%s\n\n删除后这些版本将失去构建基准并移入异常分组（不会连带删除，也不影响其他平台）。\n\n确定仍要删除版本 '%s'（%s）吗？"),
+			*PlatformText, DependentVersions.Num(), *VersionString, *DependencyList, *VersionString, *PlatformText);
+	}
+	else
+	{
+		DialogMessage = FString::Printf(TEXT("确定要删除 %s 平台的版本 '%s' 吗？（不影响其他平台）"), *PlatformText, *VersionString);
+	}
+	DialogMessage += TEXT("\n\n此操作将移除该平台对应的注册表条目并删除版本文件夹，不可恢复。");
 
-	EAppReturnType::Type ReturnType = FMessageDialog::Open(EAppMsgType::YesNo, DialogText);
+	const EAppReturnType::Type ReturnType = FMessageDialog::Open(EAppMsgType::YesNo, FText::FromString(DialogMessage));
 	return ReturnType == EAppReturnType::Yes;
 }
 

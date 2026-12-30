@@ -91,8 +91,11 @@ private:
 	/** 删除版本文件夹 */
 	void DeleteVersionDirectory(const FString& PlatformDir, const FString& VersionString);
 
-	/** 显示删除确认对话框 */
-	bool ShowDeleteConfirmationDialog(const FString& VersionString);
+	/** 显示删除确认对话框；存在依赖版本时列出并提示风险 */
+	bool ShowDeleteConfirmationDialog(const FString& VersionString, EHotUpdatePlatform Platform, const TArray<FString>& DependentVersions);
+
+	bool IsAllPlatforms() const;
+	TSharedPtr<FHotUpdateVersionTreeItem> FindRememberedVersionItem(const FString& StoredKey) const;
 
 	/** 更新统计信息 */
 	void UpdateStatistics();
