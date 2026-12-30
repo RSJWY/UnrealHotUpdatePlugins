@@ -175,6 +175,7 @@ TSharedRef<SDockTab> SHotUpdateMainWindow::OnSpawnBaseVersionTab(const FSpawnTab
 	SHotUpdateMainWindow* MutableThis = const_cast<SHotUpdateMainWindow*>(this);
 	return SNew(SDockTab)
 		.TabRole(PanelTab)
+		.CanEverClose(false)
 		.Label(LOCTEXT("BaseVersionTab", "基础版本"))
 		[
 			SAssignNew(MutableThis->BaseVersionPanel, SHotUpdateBaseVersionPanel)
@@ -187,6 +188,7 @@ TSharedRef<SDockTab> SHotUpdateMainWindow::OnSpawnPackagingTab(const FSpawnTabAr
 
 	return SNew(SDockTab)
 		.TabRole(PanelTab)
+		.CanEverClose(false)
 		.Label(LOCTEXT("PackagingTab", "更新版本"))
 		[
 			SAssignNew(MutableThis->PackagingPanel, SHotUpdatePackagingPanel)
@@ -199,6 +201,7 @@ TSharedRef<SDockTab> SHotUpdateMainWindow::OnSpawnCustomPackagingTab(const FSpaw
 
 	return SNew(SDockTab)
 		.TabRole(PanelTab)
+		.CanEverClose(false)
 		.Label(LOCTEXT("CustomPackagingTab", "自定义打包"))
 		[
 			SAssignNew(MutableThis->CustomPackagingPanel, SHotUpdateCustomPackagingPanel)
@@ -210,6 +213,7 @@ TSharedRef<SDockTab> SHotUpdateMainWindow::OnSpawnVersionDiffTab(const FSpawnTab
 	SHotUpdateMainWindow* MutableThis = const_cast<SHotUpdateMainWindow*>(this);
 	return SNew(SDockTab)
 		.TabRole(PanelTab)
+		.CanEverClose(false)
 		.Label(LOCTEXT("VersionDiffTab", "版本比较"))
 		[
 			SAssignNew(MutableThis->VersionDiffPanel, SHotUpdateVersionDiffPanel)
@@ -221,6 +225,7 @@ TSharedRef<SDockTab> SHotUpdateMainWindow::OnSpawnPakViewerTab(const FSpawnTabAr
 	SHotUpdateMainWindow* MutableThis = const_cast<SHotUpdateMainWindow*>(this);
 	return SNew(SDockTab)
 		.TabRole(PanelTab)
+		.CanEverClose(false)
 		.Label(LOCTEXT("PakViewerTab", "Pak 查看器"))
 		[
 			SAssignNew(MutableThis->PakViewerPanel, SHotUpdatePakViewerPanel)
@@ -232,6 +237,7 @@ TSharedRef<SDockTab> SHotUpdateMainWindow::OnSpawnVersionManagementTab(const FSp
 	SHotUpdateMainWindow* MutableThis = const_cast<SHotUpdateMainWindow*>(this);
 	return SNew(SDockTab)
 		.TabRole(PanelTab)
+		.CanEverClose(false)
 		.Label(LOCTEXT("VersionManagementTab", "版本管理"))
 		[
 			SAssignNew(MutableThis->VersionManagementPanel, SHotUpdateVersionManagementPanel)
