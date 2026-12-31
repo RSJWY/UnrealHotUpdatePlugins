@@ -94,13 +94,6 @@ void SHotUpdateReleaseOrganizationPanel::Construct(const FArguments& InArgs)
 			]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 8)
 			[
-				SNew(SCheckBox)
-				.IsChecked_Lambda([this] { return bAllowRollback ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
-				.OnCheckStateChanged_Lambda([this](ECheckBoxState State) { bAllowRollback = State == ECheckBoxState::Checked; })
-				.Content()[SNew(STextBlock).Text(LOCTEXT("Rollback", "联机 latest.json 显式允许回滚到低于客户端当前版本的目标"))]
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(0, 8)
-			[
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 8, 0)
 				[
@@ -181,7 +174,6 @@ FReply SHotUpdateReleaseOrganizationPanel::Generate(EHotUpdateReleaseLayout Layo
 	FHotUpdateReleaseOrganizeConfig Config;
 	Config.TargetVersion = VersionManager.GetVersionInfo(SelectedVersion->VersionString, SelectedPlatform);
 	Config.Layout = Layout;
-	Config.bAllowRollback = bAllowRollback;
 	Config.OutputDirectory = OutputDirectory.TrimStartAndEnd();
 	if (Config.OutputDirectory.IsEmpty())
 	{

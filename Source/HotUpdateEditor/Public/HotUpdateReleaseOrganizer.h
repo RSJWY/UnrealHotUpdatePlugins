@@ -16,7 +16,6 @@ struct FHotUpdateReleaseOrganizeConfig
 	FHotUpdateEditorVersionInfo TargetVersion;
 	FString OutputDirectory;
 	EHotUpdateReleaseLayout Layout = EHotUpdateReleaseLayout::Online;
-	bool bAllowRollback = false;
 	/** 测试或高级调用方可注入来源目录解析；为空时使用版本注册表。 */
 	TFunction<FString(const FString& OriginVersion)> ResolveSourceDirectory;
 };

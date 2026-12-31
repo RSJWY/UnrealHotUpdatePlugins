@@ -145,7 +145,6 @@ FHotUpdateReleaseOrganizeResult FHotUpdateReleaseOrganizer::Organize(const FHotU
 	{
 		TSharedRef<FJsonObject> Latest = MakeShared<FJsonObject>();
 		Latest->SetStringField(TEXT("version"), Manifest.VersionInfo.ToString());
-		if (Config.bAllowRollback) Latest->SetBoolField(TEXT("allowRollback"), true);
 		FString LatestJson;
 		TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&LatestJson);
 		FJsonSerializer::Serialize(Latest, Writer);

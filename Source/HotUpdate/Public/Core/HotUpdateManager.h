@@ -281,7 +281,6 @@ private:
 		FString ReleaseRootUrl;
 		FString ManifestJsonBody;
 		bool bVersionCheckHasUpdate = false;
-		bool bAllowRollback = false;
 
 		/// 重置所有中间状态
 		void Reset()
@@ -296,7 +295,6 @@ private:
 			ReleaseRootUrl.Empty();
 			ManifestJsonBody.Empty();
 			bVersionCheckHasUpdate = false;
-			bAllowRollback = false;
 		}
 	};
 

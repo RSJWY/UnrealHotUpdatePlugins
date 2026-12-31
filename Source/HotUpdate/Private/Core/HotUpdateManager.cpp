@@ -946,8 +946,6 @@ void UHotUpdateManager::OnLatestResponse(TSharedPtr<IHttpRequest> Request, TShar
 		FailFlowAndNotify(EHotUpdateError::ParseError, TEXT("latest.json 缺少有效 version 字段"), FlowContext.LatestFlowHandle);
 		return;
 	}
-	JsonObject->TryGetBoolField(TEXT("allowRollback"), FlowContext.bAllowRollback);
-
 	const FString CurrentPlatform = FPlatformProperties::PlatformName();
 	const FString& EffectiveUrl = Response->GetEffectiveURL();
 	const FString& LatestUrl = EffectiveUrl.IsEmpty() ? Request->GetURL() : EffectiveUrl;
@@ -1075,11 +1073,6 @@ void UHotUpdateManager::StepProcessVersionCheck(FControlFlowNodeRef FlowHandle)
 				}
 			}
 		}
-	}
-	if (bResourcesReady && Server.VersionInfo < CurrentVersion && !FlowContext.bAllowRollback)
-	{
-		FailFlowAndNotify(EHotUpdateError::InvalidVersion, TEXT("服务器资源版本低于已安装版本，且 latest.json 未授权回滚"), FlowHandle);
-		return;
 	}
 	VersionCheckResult = FHotUpdateVersionCheckResult();
 	LatestVersion = Server.VersionInfo;

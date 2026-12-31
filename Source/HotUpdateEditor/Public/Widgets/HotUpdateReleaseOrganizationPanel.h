@@ -39,6 +39,5 @@ private:
 	TSharedPtr<SEditableTextBox> OutputTextBox;
 	TSharedPtr<STextBlock> StatusText;
 	FString OutputDirectory;
-	bool bAllowRollback = false;
 	bool bIsOrganizing = false;
 };

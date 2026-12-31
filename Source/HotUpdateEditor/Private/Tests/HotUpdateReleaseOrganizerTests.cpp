@@ -56,7 +56,6 @@ bool FHotUpdateReleaseOrganizationTest::RunTest(const FString& Parameters)
 		const FString* Directory = SourceDirectories.Find(Origin);
 		return Directory ? *Directory : FString();
 	};
-	Config.bAllowRollback = true;
 	Config.Layout = EHotUpdateReleaseLayout::Online;
 	Config.OutputDirectory = Root / TEXT("Online");
 	const FHotUpdateReleaseOrganizeResult Online = FHotUpdateReleaseOrganizer::Organize(Config);
@@ -72,7 +71,7 @@ bool FHotUpdateReleaseOrganizationTest::RunTest(const FString& Parameters)
 	FFileHelper::LoadFileToString(LatestJson, *(Config.OutputDirectory / TEXT("latest.json")));
 	LatestJson.ReplaceInline(TEXT(" "), TEXT(""));
 	TestTrue(TEXT("Online latest uses version-only entry"), LatestJson.Contains(TEXT("\"version\"")));
-	TestTrue(TEXT("Explicit rollback authorization is preserved"), LatestJson.Contains(TEXT("\"allowRollback\":true")));
+	TestFalse(TEXT("Online latest has no rollback authorization switch"), LatestJson.Contains(TEXT("\"allowRollback\"")));
 	const FHotUpdateReleaseOrganizeResult NonEmpty = FHotUpdateReleaseOrganizer::Organize(Config);
 	TestFalse(TEXT("Non-empty output is never overwritten"), NonEmpty.bSuccess);
 
