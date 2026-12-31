@@ -168,6 +168,25 @@ bool FHotUpdatePatchPackageBuilder::ValidateConfig(const FHotUpdatePatchPackageC
 		return false;
 	}
 
+	// 基准清单记录的版本号必须与所选基准版本一致，且是合法的 1-4 段数字版本号
+	const FString RecordedBaseVersion = HotUpdateUtils::ExtractVersionFromManifest(Config.BaseFileManifestPath.FilePath);
+	if (RecordedBaseVersion.IsEmpty())
+	{
+		OutErrorMessage = TEXT("基准清单缺少版本记录，请重新构建基准版本");
+		return false;
+	}
+	if (!FHotUpdateVersionInfo::FromString(RecordedBaseVersion).bIsValid)
+	{
+		OutErrorMessage = FString::Printf(TEXT("基准清单记录的版本号无效: %s（需为 1-4 段数字，如 1.0.0）"), *RecordedBaseVersion);
+		return false;
+	}
+	if (RecordedBaseVersion != Config.BaseVersion)
+	{
+		OutErrorMessage = FString::Printf(TEXT("基准清单记录的版本 %s 与所选基准版本 %s 不一致，请重新选择基准版本"),
+			*RecordedBaseVersion, *Config.BaseVersion);
+		return false;
+	}
+
 	return true;
 }
 
@@ -321,7 +340,7 @@ bool FHotUpdatePatchPackageBuilder::GenerateManifest(
 
 		UHotUpdateFileUtils::WriteContainerFilesToJson(*BaseContainerObj, BaseContainer);
 		BaseContainerObj->SetStringField(TEXT("containerType"), BaseContainer.UtocFile.Path.IsEmpty() ? TEXT("patch_pak") : TEXT("patch"));
-		BaseContainerObj->SetStringField(TEXT("version"), BaseContainer.Version);
+		BaseContainerObj->SetStringField(TEXT("originVersion"), BaseContainer.OriginVersion);
 		ContainersArray.Add(MakeShareable(new FJsonValueObject(BaseContainerObj)));
 	}
 
@@ -366,7 +385,7 @@ bool FHotUpdatePatchPackageBuilder::GenerateManifest(
 			PatchContainerObj->SetStringField(TEXT("containerType"), TEXT("patch"));
 		}
 
-		PatchContainerObj->SetStringField(TEXT("version"), CurrentConfig.PatchVersion);
+		PatchContainerObj->SetStringField(TEXT("originVersion"), CurrentConfig.PatchVersion);
 		ContainersArray.Add(MakeShareable(new FJsonValueObject(PatchContainerObj)));
 	}
 
@@ -624,16 +643,8 @@ bool FHotUpdatePatchPackageBuilder::ComputeChanges(FPatchBuildContext& Ctx)
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("加载了基础版本 %d 个资产, %d 个非资产"),
 		Ctx.BaseManifestData.AssetHashes.Num(), Ctx.BaseManifestData.NonAssetHashes.Num());
 
-	// 从 Manifest 提取版本号
-	Ctx.ActualBaseVersion = HotUpdateUtils::ExtractVersionFromManifest(CurrentConfig.BaseFileManifestPath.FilePath);
-	if (Ctx.ActualBaseVersion.IsEmpty())
-	{
-		Ctx.ActualBaseVersion = CurrentConfig.BaseVersion;
-	}
-	else
-	{
-		UE_LOG(LogHotUpdateEditor, Log, TEXT("从 Manifest 更新 BaseVersion 为: %s"), *Ctx.ActualBaseVersion);
-	}
+	// 基准版本号已在 ValidateConfig 中与基准清单记录核对一致
+	Ctx.ActualBaseVersion = CurrentConfig.BaseVersion;
 
 	// 2. 收集当前资源
 	UpdateProgress(TEXT("收集资源"), TEXT(""), 0, 0);
@@ -956,9 +967,9 @@ bool FHotUpdatePatchPackageBuilder::BuildAndRegisterManifest(FPatchBuildContext&
 			CurrentResult = MakeErrorResult(FString::Printf(TEXT("基准版本的容器清单不完整，请重新构建该版本: %s"), *Container.ContainerName));
 			return false;
 		}
-		if (Container.Version.IsEmpty())
+		if (Container.OriginVersion.IsEmpty())
 		{
-			Container.Version = Ctx.ActualBaseVersion;
+			Container.OriginVersion = Ctx.ActualBaseVersion;
 		}
 		Ctx.BaseContainers.Add(MoveTemp(Container));
 	}
@@ -966,8 +977,20 @@ bool FHotUpdatePatchPackageBuilder::BuildAndRegisterManifest(FPatchBuildContext&
 	// 生成 Manifest
 	UpdateProgress(TEXT("生成 Manifest"), TEXT(""), 0, 0);
 
-	CurrentConfig.BaseVersion = BaseManifest.BaseVersion.IsEmpty() && BaseManifest.PackageKind == EHotUpdatePackageKind::Base
-		? BaseManifest.VersionInfo.ToString() : BaseManifest.BaseVersion;
+	// 运行时 manifest 记录原始首包版本：基础包取自身版本，热更包继承基准清单记录的原始首包
+	if (BaseManifest.PackageKind == EHotUpdatePackageKind::Base)
+	{
+		if (!BaseManifest.BaseVersion.IsEmpty() && BaseManifest.BaseVersion != BaseManifest.VersionInfo.ToString())
+		{
+			CurrentResult = MakeErrorResult(TEXT("基准清单记录的基础版本与自身版本不一致，请重新构建基准版本"));
+			return false;
+		}
+		CurrentConfig.BaseVersion = BaseManifest.VersionInfo.ToString();
+	}
+	else
+	{
+		CurrentConfig.BaseVersion = BaseManifest.BaseVersion;
+	}
 	if (!FHotUpdateVersionInfo::FromString(CurrentConfig.BaseVersion).bIsValid)
 	{
 		CurrentResult = MakeErrorResult(TEXT("基准清单缺少原始首包关联，请重新构建首包"));

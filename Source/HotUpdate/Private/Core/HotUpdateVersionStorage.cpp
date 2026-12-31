@@ -180,7 +180,8 @@ TArray<FString> FHotUpdateVersionStorage::GetInstallationRecords() const
 
 FString FHotUpdateVersionStorage::GetInstallationRoot(const FHotUpdateManifest& Manifest) const
 {
-	return Manifest.InstallId.IsEmpty() ? StoragePath : StoragePath / TEXT("Installs") / Manifest.InstallId;
+	// 所有安装记录共享同一个不可变文件池；InstallId 只标识提交顺序，不再复制整套文件。
+	return StoragePath / TEXT("Files");
 }
 
 bool FHotUpdateVersionStorage::CommitInstallation(const FHotUpdateManifest& Manifest)

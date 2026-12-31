@@ -91,7 +91,6 @@ bool UHotUpdateSettings::WritePackagedIni(const FString& PackagedProjectDirector
 void UHotUpdateSettings::ResetToDefaults()
 {
 	ManifestUrl = TEXT("");
-	ResourceBaseUrl = TEXT("");
 	RequestTimeout = 30.0f;
 	MaxConcurrentDownloads = 3;
 	MaxRetryCount = 3;
@@ -202,19 +201,6 @@ void UHotUpdateSettings::LoadFromFile(const FString& IniPath)
 		else
 		{
 			HU_LOG(nullptr, Warning, TEXT("Invalid ManifestUrl in %s: [%s] (%s), keeping default [%s]"), *IniPath, *Value, *Error, *ManifestUrl);
-		}
-	}
-
-	if (ConfigFile.GetString(SectionServer, TEXT("ResourceBaseUrl"), Value))
-	{
-		FString Error;
-		if (ValidateUrl(Value, Error))
-		{
-			ResourceBaseUrl = Value;
-		}
-		else
-		{
-			HU_LOG(nullptr, Warning, TEXT("Invalid ResourceBaseUrl in %s: [%s] (%s), keeping default [%s]"), *IniPath, *Value, *Error, *ResourceBaseUrl);
 		}
 	}
 

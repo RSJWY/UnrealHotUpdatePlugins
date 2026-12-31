@@ -1,7 +1,6 @@
 // Copyright czm. All Rights Reserved.
 
 #include "Core/HotUpdateUrl.h"
-#include "Core/HotUpdateSettings.h"
 #include "Misc/Paths.h"
 
 FString HotUpdateUrl::GetDirectory(const FString& Url)
@@ -27,40 +26,16 @@ FString HotUpdateUrl::GetDirectory(const FString& Url)
 	return LastSlash < AuthorityStart ? UrlPath : UrlPath.Left(LastSlash);
 }
 
-FString HotUpdateUrl::ResolveManifest(const FString& LatestUrl, const FString& ManifestReference)
+FString HotUpdateUrl::GetManifestUrl(const FString& LatestUrl, const FString& Version, const FString& Platform)
 {
-	FString Reference = ManifestReference.TrimStartAndEnd();
-	FString UrlError;
-	if (UHotUpdateSettings::ValidateUrl(Reference, UrlError))
-	{
-		return GetDirectory(Reference).IsEmpty() ? FString() : Reference;
-	}
-
-	// Both forms are relative to latest.json, including an optional leading slash.
-	Reference.RemoveFromStart(TEXT("/"));
-	if (Reference.IsEmpty() || Reference.StartsWith(TEXT("/")) || Reference.Contains(TEXT("://")))
-	{
-		return FString();
-	}
-
-	const FString Directory = GetDirectory(LatestUrl);
-	return Directory.IsEmpty() ? FString() : Directory / Reference;
+	const FString Root = GetDirectory(LatestUrl);
+	return Root.IsEmpty() ? FString() : Root / Version / Platform / TEXT("manifest.json");
 }
 
-FString HotUpdateUrl::GetContainerDirectory(const FString& ManifestDirectory, const FString& ManifestVersion,
-	const FString& ContainerVersion, const FString& Platform)
+FString HotUpdateUrl::GetContainerDirectory(const FString& ReleaseRoot, const FString& OriginVersion, const FString& Platform)
 {
-	if (!ContainerVersion.IsEmpty() && ContainerVersion != ManifestVersion)
-	{
-		// Older containers referenced by a chained release live in sibling version directories.
-		const FString CurrentVersionSuffix = FString::Printf(TEXT("/%s/%s"), *ManifestVersion, *Platform);
-		if (ManifestDirectory.EndsWith(CurrentVersionSuffix, ESearchCase::CaseSensitive))
-		{
-			return ManifestDirectory.LeftChop(CurrentVersionSuffix.Len()) / ContainerVersion / Platform;
-		}
-	}
-
-	return ManifestDirectory;
+	return ReleaseRoot.IsEmpty() || OriginVersion.IsEmpty() || Platform.IsEmpty()
+		? FString() : ReleaseRoot / OriginVersion / Platform;
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -73,21 +48,15 @@ bool FHotUpdateManifestUrlTest::RunTest(const FString& Parameters)
 {
 	const FString Root = TEXT("http://192.168.3.35/ProjectHotupdate/UnrealHotUpdate");
 	const FString LatestUrl = Root / TEXT("latest.json?token=one/two");
-	const FString ManifestPath = TEXT("1.1.1/Windows/manifest.json");
-	const FString ManifestUrl = Root / ManifestPath;
-	TestEqual(TEXT("Relative manifest"), HotUpdateUrl::ResolveManifest(LatestUrl, ManifestPath), ManifestUrl);
-	TestEqual(TEXT("Relative manifest with a leading slash"),
-		HotUpdateUrl::ResolveManifest(LatestUrl, FString(TEXT("/")) + ManifestPath), ManifestUrl);
-	const FString AbsoluteUrl = TEXT("https://cdn.example.com/release/manifest.json");
-	TestEqual(TEXT("Absolute manifest"), HotUpdateUrl::ResolveManifest(LatestUrl, AbsoluteUrl), AbsoluteUrl);
-	TestTrue(TEXT("Empty manifest reference"), HotUpdateUrl::ResolveManifest(LatestUrl, TEXT("/")).IsEmpty());
-	const FString ManifestDirectory = HotUpdateUrl::GetDirectory(ManifestUrl + TEXT("?token=one/two#fragment"));
-	TestEqual(TEXT("Pak URL follows the manifest directory"),
-		HotUpdateUrl::GetContainerDirectory(ManifestDirectory, TEXT("1.1.1"), TEXT("1.1.1"), TEXT("Windows")) / TEXT("Paks/Patch.pak"),
+	TestEqual(TEXT("Version-only latest entry"), HotUpdateUrl::GetManifestUrl(LatestUrl, TEXT("1.1.1"), TEXT("Windows")),
+		Root / TEXT("1.1.1/Windows/manifest.json"));
+	TestEqual(TEXT("Current container uses its explicit origin"),
+		HotUpdateUrl::GetContainerDirectory(Root, TEXT("1.1.1"), TEXT("Windows")) / TEXT("Paks/Patch.pak"),
 		Root / TEXT("1.1.1/Windows/Paks/Patch.pak"));
-	TestEqual(TEXT("Chained container uses the sibling version directory"),
-		HotUpdateUrl::GetContainerDirectory(ManifestDirectory, TEXT("1.1.1"), TEXT("1.1.0"), TEXT("Windows")),
+	TestEqual(TEXT("Historical container uses its explicit origin"),
+		HotUpdateUrl::GetContainerDirectory(Root, TEXT("1.1.0"), TEXT("Windows")),
 		Root / TEXT("1.1.0/Windows"));
+	TestTrue(TEXT("Missing origin is rejected"), HotUpdateUrl::GetContainerDirectory(Root, TEXT(""), TEXT("Windows")).IsEmpty());
 	return true;
 }
 #endif

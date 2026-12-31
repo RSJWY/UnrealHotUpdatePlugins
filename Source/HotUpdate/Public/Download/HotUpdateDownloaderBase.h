@@ -11,8 +11,7 @@
  *
  * 定义统一的下载接口，平台特定子类重写虚方法实现各自的下载机制。
  * 由于 UE UHT 不支持纯虚 UFUNCTION，所有 UFUNCTION 提供安全的默认实现（日志警告 + 空操作）。
- * AddContainerDownloadTasks 在基类中提供默认实现（遍历调用 AddDownloadTask），
- * 子类只需重写 AddDownloadTask 即可自动获得批量添加能力。
+ * AddManifestDownloadTasks 根据每个容器的 originVersion 生成明确的下载地址。
  */
 UCLASS(Abstract, BlueprintType, Blueprintable)
 class HOTUPDATE_API UHotUpdateDownloaderBase : public UObject
@@ -30,12 +29,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "HotUpdate|Download")
 	virtual void AddDownloadTask(const FString& Url, const FString& SavePath, int64 ExpectedSize = 0, const FString& InExpectedHash = TEXT(""));
 
-	/// 批量添加容器下载任务，IoStore 容器（默认实现遍历调用 AddDownloadTask）
-	UFUNCTION(BlueprintCallable, Category = "HotUpdate|Download")
-	virtual void AddContainerDownloadTasks(const TArray<FHotUpdateContainerInfo>& Containers, const FString& BaseUrl, const FString& SaveDir);
-
-	void AddManifestDownloadTasks(const TArray<FHotUpdateContainerInfo>& Containers, const FString& ManifestDirectory,
-		const FString& ManifestVersion, const FString& SaveDir);
+	/// 按发布根目录和每个容器的 originVersion 添加下载任务。
+	void AddManifestDownloadTasks(const TArray<FHotUpdateContainerInfo>& Containers, const FString& ReleaseRootUrl, const FString& FilesRoot);
 
 	/// 开始下载
 	UFUNCTION(BlueprintCallable, Category = "HotUpdate|Download")

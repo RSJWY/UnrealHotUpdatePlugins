@@ -14,6 +14,7 @@ class SHotUpdateVersionDiffPanel;
 class SHotUpdatePakViewerPanel;
 class SHotUpdateBaseVersionPanel;
 class SHotUpdateVersionManagementPanel;
+class SHotUpdateReleaseOrganizationPanel;
 
 /** 子标签 ID 命名空间 */
 namespace HotUpdateTabIds
@@ -24,6 +25,7 @@ namespace HotUpdateTabIds
 	static const FName VersionDiff("HotUpdate_VersionDiff");
 	static const FName PakViewer("HotUpdate_PakViewer");
 	static const FName VersionManagement("HotUpdate_VersionManagement");
+	static const FName ReleaseOrganization("HotUpdate_ReleaseOrganization");
 }
 
 /**
@@ -68,6 +70,7 @@ private:
 	TSharedRef<SDockTab> OnSpawnVersionDiffTab(const FSpawnTabArgs& Args) const;
 	TSharedRef<SDockTab> OnSpawnPakViewerTab(const FSpawnTabArgs& Args) const;
 	TSharedRef<SDockTab> OnSpawnVersionManagementTab(const FSpawnTabArgs& Args) const;
+	TSharedRef<SDockTab> OnSpawnReleaseOrganizationTab(const FSpawnTabArgs& Args) const;
 
 	/** 获取用于原生对话框的最佳父窗口 */
 	TSharedPtr<SWindow> GetBestParentWindow() const;
@@ -102,6 +105,8 @@ private:
 
 	/** 版本管理面板 */
 	TSharedPtr<SHotUpdateVersionManagementPanel> VersionManagementPanel;
+
+	TSharedPtr<SHotUpdateReleaseOrganizationPanel> ReleaseOrganizationPanel;
 
 	/** 版本历史变更通知 */
 	static FSimpleMulticastDelegate OnVersionHistoryChanged;

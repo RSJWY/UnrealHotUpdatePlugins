@@ -21,12 +21,12 @@ bool FHotUpdateIntegrityTest::RunTest(const FString& Parameters)
 	Base.Platform = TEXT("Windows");
 	FHotUpdateContainerInfo Container;
 	Container.ContainerName = TEXT("required");
-	Container.Version = TEXT("1.0.1"); // unchanged container from a previous release
+	Container.OriginVersion = TEXT("1.0.1"); // unchanged container from a previous release
 	auto MakeFile = [&](const TCHAR* Name)
 	{
 		FHotUpdateFileInfo File;
 		File.Path = FString(TEXT("Paks/required.")) + Name;
-		const FString Path = Root / Container.Version / File.Path;
+		const FString Path = Root / Container.OriginVersion / File.Path;
 		IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true);
 		FFileHelper::SaveStringToFile(TEXT("abcd"), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 		File.Size = IFileManager::Get().FileSize(*Path);
@@ -47,7 +47,7 @@ bool FHotUpdateIntegrityTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("All required files verified"), Done, Total);
 	for (const FHotUpdateFileInfo& File : HotUpdateIntegrity::GetFiles(Container))
 	{
-		const FString Path = Root / Container.Version / File.Path;
+		const FString Path = Root / Container.OriginVersion / File.Path;
 		FFileHelper::SaveStringToFile(TEXT("dcba"), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 		TestFalse(TEXT("Same-size corruption blocks the whole set"), HotUpdateIntegrity::VerifyManifest(Manifest, Root, Error));
 		FFileHelper::SaveStringToFile(TEXT("abcd"), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
@@ -74,7 +74,7 @@ bool FHotUpdateIntegrityTest::RunTest(const FString& Parameters)
 	Invalid.VersionInfo.Platform = TEXT("Android");
 	TestFalse(TEXT("Wrong platform blocked"), HotUpdateIntegrity::ValidateManifest(Invalid, Base, {}, false, Error));
 	Invalid = Manifest;
-	Invalid.Containers[0].Version = TEXT("../outside");
+	Invalid.Containers[0].OriginVersion = TEXT("../outside");
 	TestFalse(TEXT("Container directory escape blocked"), HotUpdateIntegrity::ValidateManifest(Invalid, Base, {}, false, Error));
 	Invalid = Manifest;
 	Invalid.Containers[0].PakFile.Path = TEXT("../outside.pak");
@@ -113,6 +113,13 @@ bool FHotUpdateCommitTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Invalid commit leaves active untouched"), Storage.CommitInstallation(Second));
 	Storage.LoadLocalManifest(Loaded);
 	TestTrue(TEXT("Failed commit preserved previous version"), Loaded.VersionInfo == Version);
+	TestEqual(TEXT("All install records share the file pool"), Storage.GetInstallationRoot(First), Root / TEXT("Files"));
+	TestEqual(TEXT("Rollback does not create another install tree"), Storage.GetInstallationRoot(Second), Storage.GetInstallationRoot(First));
+	FHotUpdateManifest Rollback = First;
+	Rollback.InstallId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	TestTrue(TEXT("Commit explicit lower-version rollback"), Storage.CommitInstallation(Rollback));
+	TestTrue(TEXT("Load latest commit after rollback"), Storage.LoadLocalManifest(Loaded));
+	TestTrue(TEXT("Commit order wins over version number"), Loaded.InstallId == Rollback.InstallId && Loaded.VersionInfo == Rollback.VersionInfo);
 	IFileManager::Get().DeleteDirectory(*Root, false, true);
 	return true;
 }

@@ -22,7 +22,6 @@
 #include "HAL/PlatformFileManager.h"
 #include "HAL/FileManager.h"
 #include "Async/Async.h"
-#include <atomic>
 
 namespace
 {
@@ -41,15 +40,6 @@ namespace
 		const int32 Status = Response->GetResponseCode();
 		return EHttpResponseCodes::IsOk(Status) ? FString() : FString::Printf(TEXT("服务器返回 HTTP %d"), Status);
 	}
-
-	struct FLocalCopyTask
-	{
-		FString SourcePath;
-		FString DestPath;
-		FString TempPath;
-		int64 ExpectedSize = 0;
-		FString ExpectedHash;
-	};
 
 	FString NormalizeLocalPath(const FString& Path)
 	{
@@ -91,25 +81,6 @@ namespace
 		return true;
 	}
 
-	bool IsSafeRelativeFilePath(const FString& Path)
-	{
-		if (Path.IsEmpty() || Path.Contains(TEXT(":")) || Path.StartsWith(TEXT("/")) || Path.StartsWith(TEXT("\\")))
-		{
-			return false;
-		}
-		FString Normalized = Path;
-		Normalized.ReplaceInline(TEXT("\\"), TEXT("/"));
-		TArray<FString> Parts;
-		Normalized.ParseIntoArray(Parts, TEXT("/"));
-		for (const FString& Part : Parts)
-		{
-			if (Part == TEXT(".."))
-			{
-				return false;
-			}
-		}
-		return Parts.Num() > 0;
-	}
 }
 
 UHotUpdateManager::UHotUpdateManager()
@@ -193,10 +164,10 @@ void UHotUpdateManager::InitializeStorage(const UHotUpdateSettings& Settings)
 	VersionStorage->Initialize(Settings.GetLocalPakFullPath());
 
 	ReadBasePackage();
-	ActiveRoot = Settings.GetLocalPakFullPath();
+	ActiveRoot = Settings.GetLocalPakFullPath() / TEXT("Files");
 
 	PakManager = MakeUnique<FHotUpdatePakManager>();
-	PakManager->Initialize(Settings.GetLocalPakFullPath());
+	PakManager->Initialize(ActiveRoot);
 }
 
 void UHotUpdateManager::InitializeDownloader(const UHotUpdateSettings& Settings)
@@ -215,6 +186,11 @@ void UHotUpdateManager::InitializeDownloader(const UHotUpdateSettings& Settings)
 
 void UHotUpdateManager::RestoreLocalPackages(int32 RecordIndex)
 {
+	if (ActiveUpdateMode == EHotUpdateMode::Local)
+	{
+		RestoreOfflinePackage();
+		return;
+	}
 	SetStage(EHotUpdateStage::CheckingLocal, TEXT("正在读取已安装清单、检查兼容性和必要资源"));
 	FHotUpdateManifest Manifest;
 	FString Error;
@@ -335,12 +311,6 @@ void UHotUpdateManager::StopActiveWork()
 	bVerificationRunning = false;
 	CancelAutoCheck();
 
-	if (LocalCopyCancelFlag.IsValid())
-	{
-		LocalCopyCancelFlag->store(true);
-		LocalCopyCancelFlag.Reset();
-	}
-
 	// 先取消 Flow，阻断后续步骤继续触发下载或安装
 	if (FlowContext.Flow.IsValid() && FlowContext.Flow->IsRunning())
 	{
@@ -371,12 +341,11 @@ void UHotUpdateManager::CheckForUpdate()
 	}
 	if (ActiveUpdateMode == EHotUpdateMode::Local)
 	{
-		HU_LOG(this, Log, TEXT("CheckForUpdate (Local): LocalSource = [%s]"), *Settings->GetLocalSourceFullPath());
+		HU_LOG(this, Log, TEXT("CheckForUpdate (Offline): revalidating complete package = [%s]"), *Settings->GetLocalSourceFullPath());
+		RestoreOfflinePackage();
+		return;
 	}
-	else
-	{
-		HU_LOG(this, Log, TEXT("CheckForUpdate (Online): ManifestUrl = [%s]"), *Settings->ManifestUrl);
-	}
+	HU_LOG(this, Log, TEXT("CheckForUpdate (Online): ManifestUrl = [%s]"), *Settings->ManifestUrl);
 
 	StartFlow();
 }
@@ -414,7 +383,8 @@ bool UHotUpdateManager::StartDownload()
 
 	if (ActiveUpdateMode == EHotUpdateMode::Local)
 	{
-		return StartLocalCopy();
+		FailDownload(EHotUpdateError::LocalSourceError, TEXT("离线完整包不提供下载或复制更新"));
+		return false;
 	}
 
 	if (!Downloader)
@@ -424,25 +394,16 @@ bool UHotUpdateManager::StartDownload()
 		return false;
 	}
 
-	const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
-	const FString ManifestDirectory = HotUpdateUrl::GetDirectory(FlowContext.ManifestUrl);
-	if (Settings->ResourceBaseUrl.IsEmpty() && ManifestDirectory.IsEmpty())
+	// 下载地址只由 latest.json 根目录和 originVersion 组成，不检查目录后缀。
+	const FString DownloadRoot = FlowContext.ReleaseRootUrl;
+	if (DownloadRoot.IsEmpty())
 	{
-		FailDownload(EHotUpdateError::InvalidUrl, TEXT("无法从清单地址确定补丁下载目录"));
+		FailDownload(EHotUpdateError::InvalidUrl, TEXT("无法确定发布根目录"));
 		return false;
 	}
 
 	SetState(EHotUpdateState::Downloading);
-	const FString ManifestVersion = LatestVersion.ToString();
-	const FString SaveDir = CandidateRoot / ManifestVersion;
-	if (Settings->ResourceBaseUrl.IsEmpty())
-	{
-		Downloader->AddManifestDownloadTasks(VersionCheckResult.UpdateContainers, ManifestDirectory, ManifestVersion, SaveDir);
-	}
-	else
-	{
-		Downloader->AddContainerDownloadTasks(VersionCheckResult.UpdateContainers, Settings->ResourceBaseUrl, SaveDir);
-	}
+	Downloader->AddManifestDownloadTasks(VersionCheckResult.UpdateContainers, DownloadRoot, CandidateRoot);
 	Downloader->StartDownload();
 
 	HU_LOG(this, Log, TEXT("Starting container download for version %s, %d containers"),
@@ -454,7 +415,7 @@ void UHotUpdateManager::PauseDownload()
 {
 	if (ActiveUpdateMode == EHotUpdateMode::Local)
 	{
-		HU_LOG(this, Warning, TEXT("PauseDownload is not supported for local file copy"));
+		HU_LOG(this, Warning, TEXT("PauseDownload is not supported for an offline package"));
 		return;
 	}
 	if (Downloader && CurrentState == EHotUpdateState::Downloading)
@@ -485,12 +446,6 @@ void UHotUpdateManager::CancelDownload()
 		VersionRequest->CancelRequest();
 		VersionRequest.Reset();
 	}
-	if (LocalCopyCancelFlag.IsValid())
-	{
-		LocalCopyCancelFlag->store(true);
-		LocalCopyCancelFlag.Reset();
-	}
-
 	if (Downloader)
 	{
 		Downloader->CancelDownload();
@@ -587,25 +542,28 @@ void UHotUpdateManager::CleanupOldVersions(const FString& PreviousInstallId) con
 {
 	if (!UHotUpdateSettings::Get()->bAutoCleanupOldVersions || !VersionStorage) return;
 	const TArray<FString> Records = VersionStorage->GetInstallationRecords();
-	TSet<FString> Keep;
-	// Preserve the newly committed record and the previously validated runnable installation.
+	TSet<FString> KeepVersions;
 	for (const FString& Record : Records)
 	{
 		FString Json;
 		FHotUpdateManifest Manifest;
 		if (!FFileHelper::LoadFileToString(Json, *Record) || !UHotUpdateFileUtils::ParseManifestFromJson(Json, Manifest)) return;
-		if (Manifest.InstallId == ActiveManifest.InstallId || Manifest.InstallId == PreviousInstallId) Keep.Add(Manifest.InstallId);
+		const bool bKeep = Manifest.InstallId == ActiveManifest.InstallId || Manifest.InstallId == PreviousInstallId;
+		if (bKeep)
+		{
+			for (const FHotUpdateContainerInfo& Container : Manifest.Containers) KeepVersions.Add(Container.OriginVersion);
+		}
 		else if (!IFileManager::Get().Delete(*Record)) return;
 	}
 
-	const FString Installs = UHotUpdateSettings::Get()->GetLocalPakFullPath() / TEXT("Installs");
+	// Files 是所有安装共享的文件池，只删除不再被当前和上一套记录引用的来源版本目录。
+	const FString FilesRoot = UHotUpdateSettings::Get()->GetLocalPakFullPath() / TEXT("Files");
 	TArray<FString> Directories;
-	IFileManager::Get().FindFiles(Directories, *(Installs / TEXT("*")), false, true);
+	IFileManager::Get().FindFiles(Directories, *(FilesRoot / TEXT("*")), false, true);
 	for (const FString& Directory : Directories)
 	{
-		FGuid Id;
-		if (FGuid::ParseExact(Directory, EGuidFormats::Digits, Id) && !Keep.Contains(Directory))
-			IFileManager::Get().DeleteDirectory(*(Installs / Directory), false, true);
+		if (FHotUpdateVersionInfo::FromString(Directory).bIsValid && !KeepVersions.Contains(Directory))
+			IFileManager::Get().DeleteDirectory(*(FilesRoot / Directory), false, true);
 	}
 }
 
@@ -641,495 +599,84 @@ bool UHotUpdateManager::VerifyDownloadedFiles(FString& OutFailureReason)
 	return HotUpdateIntegrity::VerifyManifest(CachedServerManifest, CandidateRoot, OutFailureReason);
 }
 
-bool UHotUpdateManager::ResolveLocalManifest(
-	FString& OutManifestJson,
-	FString& OutLocalSourceRoot,
-	FString& OutLocalManifestDir,
-	FString& OutErrorMessage) const
+void UHotUpdateManager::RestoreOfflinePackage()
 {
+	if (bLocalCheckRunning || bVerificationRunning) return;
+	bLocalCheckRunning = true;
+	bResourcesReady = false;
+	SetStage(EHotUpdateStage::CheckingLocal, TEXT("正在读取离线完整资源清单"));
+
+	auto FailOffline = [this](EHotUpdateError Type, const FString& Message)
+	{
+		bLocalCheckRunning = false;
+		bVerificationRunning = false;
+		bResourcesReady = false;
+		ResourceStatus = TEXT("离线资源不可用：") + Message;
+		VersionCheckResult.ErrorCode = Type;
+		VersionCheckResult.ErrorMessage = Message;
+		SetState(EHotUpdateState::Failed);
+		OnError.Broadcast(Type, Message);
+		ReportFallback(Message);
+	};
+
 	const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
 	if (!Settings)
 	{
-		OutErrorMessage = TEXT("HotUpdate settings are unavailable");
-		return false;
+		FailOffline(EHotUpdateError::LocalSourceError, TEXT("无法读取热更新配置"));
+		return;
 	}
-
-	const FString SourcePath = NormalizeLocalPath(Settings->GetLocalSourceFullPath());
-	const FString PlatformName = FPlatformProperties::PlatformName();
+	FString ManifestPath = NormalizeLocalPath(Settings->GetLocalSourceFullPath());
 	IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
-
-	auto LoadValidManifest = [](const FString& FilePath, FString& OutJson, FHotUpdateManifest& OutManifest) -> bool
+	if (PlatformFile.DirectoryExists(*ManifestPath)) ManifestPath /= TEXT("manifest.json");
+	if (!PlatformFile.FileExists(*ManifestPath))
 	{
-		if (!FFileHelper::LoadFileToString(OutJson, *FilePath))
-		{
-			return false;
-		}
-		if (!UHotUpdateFileUtils::ParseManifestFromJson(OutJson, OutManifest))
-		{
-			return false;
-		}
-		return OutManifest.VersionInfo.bIsValid;
-	};
-
-	FString SourceRoot;
-	FString LatestJsonPath;
-	FString ManifestPath;
-
-	if (PlatformFile.FileExists(*SourcePath))
-	{
-		SourceRoot = FPaths::GetPath(SourcePath);
-		if (FPaths::GetCleanFilename(SourcePath).Equals(TEXT("latest.json"), ESearchCase::IgnoreCase))
-		{
-			LatestJsonPath = SourcePath;
-		}
-		else
-		{
-			ManifestPath = SourcePath;
-		}
-	}
-	else if (PlatformFile.DirectoryExists(*SourcePath))
-	{
-		SourceRoot = SourcePath;
-		if (PlatformFile.FileExists(*(SourcePath / TEXT("latest.json"))))
-		{
-			LatestJsonPath = SourcePath / TEXT("latest.json");
-		}
-		else if (PlatformFile.FileExists(*(SourcePath / TEXT("manifest.json"))))
-		{
-			ManifestPath = SourcePath / TEXT("manifest.json");
-		}
-	}
-	else
-	{
-		OutErrorMessage = FString::Printf(TEXT("本地热更资源路径不存在: %s"), *SourcePath);
-		return false;
+		FailOffline(EHotUpdateError::LocalSourceError, TEXT("离线目录缺少 manifest.json：") + ManifestPath);
+		return;
 	}
 
-	if (!LatestJsonPath.IsEmpty())
+	FString Json;
+	FHotUpdateManifest Manifest;
+	FString Error;
+	if (!FFileHelper::LoadFileToString(Json, *ManifestPath)
+		|| !UHotUpdateFileUtils::ParseManifestFromJson(Json, Manifest)
+		|| !Manifest.InstallId.IsEmpty()
+		|| !bBaseIdentityValid
+		|| !HotUpdateIntegrity::ValidateManifest(Manifest, BaseVersion, RequiredContainers, bMinimalPackage, Error, &RequiredContainerFiles))
 	{
-		FString LatestJson;
-		TSharedPtr<FJsonObject> LatestObject;
-		if (!FFileHelper::LoadFileToString(LatestJson, *LatestJsonPath)
-			|| !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(LatestJson), LatestObject)
-			|| !LatestObject.IsValid())
-		{
-			OutErrorMessage = FString::Printf(TEXT("无法解析本地 latest.json: %s"), *LatestJsonPath);
-			return false;
-		}
-
-		const TSharedPtr<FJsonObject>* PlatformsObject = nullptr;
-		if (!LatestObject->TryGetObjectField(TEXT("platforms"), PlatformsObject) || !PlatformsObject || !PlatformsObject->IsValid())
-		{
-			// 兼容 latest.json 本身就是完整 manifest 的情况
-			ManifestPath = LatestJsonPath;
-		}
-		else
-		{
-			const TSharedPtr<FJsonObject>* PlatformObject = nullptr;
-			FString FoundManifestUrl;
-			if (!(*PlatformsObject)->TryGetObjectField(PlatformName, PlatformObject) || !PlatformObject || !PlatformObject->IsValid()
-				|| !(*PlatformObject)->TryGetStringField(TEXT("manifestUrl"), FoundManifestUrl) || FoundManifestUrl.IsEmpty())
-			{
-				OutErrorMessage = FString::Printf(TEXT("本地 latest.json 中未找到平台 %s 的 manifestUrl (%s)"), *PlatformName, *LatestJsonPath);
-				return false;
-			}
-
-			FString NormalizedUrl = FoundManifestUrl;
-			NormalizedUrl.ReplaceInline(TEXT("\\"), TEXT("/"));
-			TArray<FString> Candidates;
-			auto AddCandidate = [&Candidates](const FString& Path)
-			{
-				if (!Path.IsEmpty())
-				{
-					Candidates.AddUnique(NormalizeLocalPath(Path));
-				}
-			};
-
-			if (NormalizedUrl.StartsWith(TEXT("file://"), ESearchCase::IgnoreCase))
-			{
-				FString LocalFilePath = NormalizedUrl.Mid(7);
-				AddCandidate(LocalFilePath);
-				if (LocalFilePath.Len() > 2 && LocalFilePath[0] == TEXT('/') && LocalFilePath[2] == TEXT(':'))
-				{
-					AddCandidate(LocalFilePath.Mid(1));
-				}
-			}
-			else if (!NormalizedUrl.StartsWith(TEXT("http://"), ESearchCase::IgnoreCase)
-				&& !NormalizedUrl.StartsWith(TEXT("https://"), ESearchCase::IgnoreCase)
-				&& !FPaths::IsRelative(NormalizedUrl))
-			{
-				AddCandidate(NormalizedUrl);
-			}
-
-			FString RelativePath;
-			if (!Settings->ResourceBaseUrl.IsEmpty() && NormalizedUrl.StartsWith(Settings->ResourceBaseUrl, ESearchCase::IgnoreCase))
-			{
-				RelativePath = NormalizedUrl.Mid(Settings->ResourceBaseUrl.Len());
-			}
-			else if (NormalizedUrl.StartsWith(TEXT("http://"), ESearchCase::IgnoreCase) || NormalizedUrl.StartsWith(TEXT("https://"), ESearchCase::IgnoreCase))
-			{
-				int32 SchemeIndex = INDEX_NONE;
-				if (NormalizedUrl.FindChar(TEXT(':'), SchemeIndex))
-				{
-					const int32 SlashIndex = NormalizedUrl.Find(TEXT("/"), ESearchCase::CaseSensitive, ESearchDir::FromStart, SchemeIndex + 3);
-					if (SlashIndex != INDEX_NONE)
-					{
-						RelativePath = NormalizedUrl.Mid(SlashIndex + 1);
-					}
-				}
-			}
-			else
-			{
-				RelativePath = NormalizedUrl;
-			}
-			while (RelativePath.StartsWith(TEXT("/")))
-			{
-				RelativePath.RightChopInline(1);
-			}
-
-			if (!RelativePath.IsEmpty())
-			{
-				AddCandidate(SourceRoot / RelativePath);
-
-				TArray<FString> Segments;
-				RelativePath.ParseIntoArray(Segments, TEXT("/"), true);
-				if (Segments.Num() >= 3)
-				{
-					AddCandidate(SourceRoot / Segments[Segments.Num() - 3] / Segments[Segments.Num() - 2] / Segments[Segments.Num() - 1]);
-				}
-				if (Segments.Num() >= 2)
-				{
-					AddCandidate(SourceRoot / Segments[Segments.Num() - 2] / Segments[Segments.Num() - 1]);
-				}
-			}
-
-			for (const FString& Candidate : Candidates)
-			{
-				if (PlatformFile.FileExists(*Candidate))
-				{
-					ManifestPath = Candidate;
-					break;
-				}
-			}
-
-			if (ManifestPath.IsEmpty())
-			{
-				OutErrorMessage = FString::Printf(TEXT("在 %s 下找不到 latest.json 指向的清单 (%s)。请确认已完整拷贝版本资源目录"),
-					*SourceRoot, *FoundManifestUrl);
-				return false;
-			}
-		}
+		FailOffline(EHotUpdateError::InvalidVersion, Error.IsEmpty() ? TEXT("离线清单无效或与当前首包不兼容") : Error);
+		return;
 	}
 
-	if (ManifestPath.IsEmpty())
+	const FString Root = FPaths::GetPath(ManifestPath);
+	VerifyAsync(Manifest, Root, EHotUpdateStage::VerifyingLocal, [this, Manifest, Root, FailOffline](bool bValid, const FString& Reason) mutable
 	{
-		// 未提供 latest.json / 根 manifest.json 时，递归搜索 manifest.json，优先当前平台并取最高版本
-		TArray<FString> FoundManifests;
-		IFileManager::Get().FindFilesRecursive(FoundManifests, *SourceRoot, TEXT("manifest.json"), true, false, true);
-
-		TArray<FString> PlatformManifests;
-		for (const FString& Found : FoundManifests)
+		if (!bValid)
 		{
-			if (FPaths::GetCleanFilename(FPaths::GetPath(Found)).Equals(PlatformName, ESearchCase::IgnoreCase))
-			{
-				PlatformManifests.Add(Found);
-			}
+			FailOffline(EHotUpdateError::VerificationFailed, Reason);
+			return;
 		}
-		const TArray<FString>& Candidates = PlatformManifests.Num() > 0 ? PlatformManifests : FoundManifests;
-
-		FString BestJson;
-		FHotUpdateManifest BestManifest;
-		for (const FString& Candidate : Candidates)
+		SetStage(EHotUpdateStage::RestoringLocal, TEXT("正在挂载已校验的离线完整资源"));
+		if (!UnmountManifest(ActiveManifest, ActiveRoot))
 		{
-			FString CandidateJson;
-			FHotUpdateManifest CandidateManifest;
-			if (LoadValidManifest(Candidate, CandidateJson, CandidateManifest)
-				&& (ManifestPath.IsEmpty() || CandidateManifest.VersionInfo > BestManifest.VersionInfo))
-			{
-				ManifestPath = Candidate;
-				BestJson = MoveTemp(CandidateJson);
-				BestManifest = MoveTemp(CandidateManifest);
-			}
+			FailOffline(EHotUpdateError::InstallFailed, TEXT("无法卸载之前的资源集合"));
+			return;
 		}
-
-		if (ManifestPath.IsEmpty())
+		PakManager->Initialize(Root);
+		if (PakManager->MountManifestPaks(Manifest, Manifest.VersionInfo) != Manifest.Containers.Num())
 		{
-			OutErrorMessage = FString::Printf(TEXT("本地热更目录中未找到有效的 manifest.json: %s。支持拷贝服务器目录（latest.json + <版本>/<平台>/...）或单个清单目录"),
-				*SourceRoot);
-			return false;
+			UnmountManifest(Manifest, Root);
+			FailOffline(EHotUpdateError::InstallFailed, TEXT("离线 Pak 挂载失败"));
+			return;
 		}
-
-		OutManifestJson = MoveTemp(BestJson);
-	}
-	else
-	{
-		FHotUpdateManifest ParsedManifest;
-		if (!LoadValidManifest(ManifestPath, OutManifestJson, ParsedManifest))
-		{
-			OutErrorMessage = FString::Printf(TEXT("无法读取或解析本地 manifest.json（或版本号无效）: %s"), *ManifestPath);
-			return false;
-		}
-	}
-
-	OutLocalSourceRoot = SourceRoot;
-	OutLocalManifestDir = FPaths::GetPath(ManifestPath);
-	OutManifestJson.TrimStartAndEndInline();
-
-	// 标准服务器目录结构 <root>/<version>/<platform>/manifest.json：LocalSourceRoot 记录 <root> 以支持链式容器
-	if (FPaths::GetCleanFilename(OutLocalManifestDir).Equals(PlatformName, ESearchCase::IgnoreCase))
-	{
-		const FString VersionDir = FPaths::GetCleanFilename(FPaths::GetPath(OutLocalManifestDir));
-		if (VersionDir.IsNumeric() || VersionDir.Contains(TEXT(".")))
-		{
-			OutLocalSourceRoot = FPaths::GetPath(FPaths::GetPath(OutLocalManifestDir));
-		}
-	}
-
-	HU_LOG(this, Log, TEXT("Resolved local manifest dir: %s, local source root: %s"), *OutLocalManifestDir, *OutLocalSourceRoot);
-	return true;
-}
-
-bool UHotUpdateManager::StartLocalCopy()
-{
-	const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
-	if (!Settings)
-	{
-		return false;
-	}
-
-	IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
-	const FString BaseSaveDir = CandidateRoot;
-	const FString PlatformName = FPlatformProperties::PlatformName();
-
-	auto FailBeforeCopy = [this](const FString& Message) -> bool
-	{
-		HU_LOG(this, Error, TEXT("Local copy preflight failed: %s"), *Message);
-		FailDownload(EHotUpdateError::LocalSourceError, Message);
-		return false;
-	};
-
-	TArray<FLocalCopyTask> Tasks;
-	int64 TotalBytes = 0;
-
-	auto AddFileTask = [&](const FHotUpdateContainerInfo& Container, const FHotUpdateFileInfo& File) -> bool
-	{
-		if (File.Path.IsEmpty())
-		{
-			return true;
-		}
-		if (!IsSafeRelativeFilePath(File.Path))
-		{
-			return FailBeforeCopy(FString::Printf(TEXT("清单包含非法相对路径: %s"), *File.Path));
-		}
-
-		const FString ContainerSaveDir = Container.Version.IsEmpty()
-			? BaseSaveDir / LatestVersion.ToString()
-			: BaseSaveDir / Container.Version;
-
-		FString SourcePath;
-		TArray<FString> SourceCandidates;
-		if (!Container.Version.IsEmpty())
-		{
-			SourceCandidates.Add(FlowContext.LocalSourceRoot / Container.Version / PlatformName / File.Path);
-		}
-		SourceCandidates.Add(FlowContext.LocalManifestDir / File.Path);
-		SourceCandidates.Add(FlowContext.LocalSourceRoot / File.Path);
-
-		for (const FString& Candidate : SourceCandidates)
-		{
-			const FString NormalizedCandidate = NormalizeLocalPath(Candidate);
-			if (PlatformFile.FileExists(*NormalizedCandidate))
-			{
-				SourcePath = NormalizedCandidate;
-				break;
-			}
-		}
-
-		if (SourcePath.IsEmpty())
-		{
-			return FailBeforeCopy(FString::Printf(TEXT("本地源目录缺少热更文件（容器 %s）: %s。请检查是否已完整拷贝 Paks 目录"),
-				*Container.ContainerName, *File.Path));
-		}
-
-		const int64 ActualSourceSize = PlatformFile.FileSize(*SourcePath);
-		if (File.Size > 0 && ActualSourceSize != File.Size)
-		{
-			return FailBeforeCopy(FString::Printf(TEXT("本地源文件大小不符: %s（期望 %lld，实际 %lld），文件可能尚未拷贝完整"),
-				*SourcePath, File.Size, ActualSourceSize));
-		}
-
-		FLocalCopyTask Task;
-		Task.SourcePath = MoveTemp(SourcePath);
-		Task.DestPath = NormalizeLocalPath(ContainerSaveDir / File.Path);
-		Task.TempPath = Task.DestPath + TEXT(".localtmp");
-		Task.ExpectedSize = FMath::Max<int64>(0, File.Size);
-		Task.ExpectedHash = File.Hash;
-		TotalBytes += Task.ExpectedSize;
-		Tasks.Add(MoveTemp(Task));
-		return true;
-	};
-
-	for (const FHotUpdateContainerInfo& Container : VersionCheckResult.UpdateContainers)
-	{
-		if (!AddFileTask(Container, Container.UtocFile)
-			|| !AddFileTask(Container, Container.UcasFile)
-			|| !AddFileTask(Container, Container.PakFile))
-		{
-			return false;
-		}
-		for (const FHotUpdateFileInfo& File : Container.AdditionalFiles)
-		{
-			if (!AddFileTask(Container, File))
-			{
-				return false;
-			}
-		}
-	}
-
-	if (Tasks.Num() == 0)
-	{
-		HandleDownloadComplete(true, TEXT(""));
-		return true;
-	}
-
-	if (LocalCopyCancelFlag.IsValid())
-	{
-		LocalCopyCancelFlag->store(true);
-	}
-
-	TSharedPtr<std::atomic<bool>> CancelFlag = MakeShared<std::atomic<bool>>(false);
-	LocalCopyCancelFlag = CancelFlag;
-	const int32 TotalFiles = Tasks.Num();
-	const double StartSeconds = FPlatformTime::Seconds();
-
-	DownloadProgress = FHotUpdateProgress();
-	DownloadProgress.TotalBytes = TotalBytes;
-	DownloadProgress.TotalFiles = TotalFiles;
-	SetState(EHotUpdateState::Downloading);
-	OnDownloadProgress.Broadcast(DownloadProgress);
-
-	HU_LOG(this, Log, TEXT("Starting local file copy: %d files, %lld bytes into %s"), TotalFiles, TotalBytes, *BaseSaveDir);
-
-	TWeakObjectPtr<UHotUpdateManager> WeakThis(this);
-	Async(EAsyncExecution::ThreadPool, [WeakThis, CancelFlag, Tasks = MoveTemp(Tasks), TotalBytes, TotalFiles, StartSeconds]() mutable
-	{
-		IPlatformFile& PF = FPlatformFileManager::Get().GetPlatformFile();
-
-		auto IsFileValid = [&PF](const FString& Path, int64 ExpectedSize, const FString& ExpectedHash) -> bool
-		{
-			if (!PF.FileExists(*Path) || (ExpectedSize > 0 && PF.FileSize(*Path) != ExpectedSize))
-			{
-				return false;
-			}
-			if (!ExpectedHash.IsEmpty())
-			{
-				const FString ActualHash = UHotUpdateFileUtils::CalculateFileHash(Path);
-				return ActualHash.Equals(ExpectedHash, ESearchCase::IgnoreCase);
-			}
-			return true;
-		};
-
-		auto PostProgress = [WeakThis, CancelFlag, TotalBytes, TotalFiles, StartSeconds](int64 CompletedBytes, int32 CompletedFiles)
-		{
-			AsyncTask(ENamedThreads::GameThread, [WeakThis, CancelFlag, CompletedBytes, CompletedFiles, TotalBytes, TotalFiles, StartSeconds]()
-			{
-				UHotUpdateManager* Self = WeakThis.Get();
-				if (!Self || CancelFlag->load())
-				{
-					return;
-				}
-				FHotUpdateProgress Progress;
-				Progress.DownloadedBytes = CompletedBytes;
-				Progress.TotalBytes = TotalBytes;
-				Progress.TotalFiles = TotalFiles;
-				Progress.CurrentFileIndex = CompletedFiles;
-				const double Elapsed = FMath::Max(0.001, FPlatformTime::Seconds() - StartSeconds);
-				Progress.DownloadSpeed = static_cast<float>(CompletedBytes / Elapsed);
-				Progress.RemainingTime = Progress.DownloadSpeed > 0.0f
-					? static_cast<float>((TotalBytes - CompletedBytes) / Progress.DownloadSpeed)
-					: 0.0f;
-				Self->DownloadProgress = Progress;
-				Self->HandleDownloadProgress(Progress);
-			});
-		};
-
-		auto Finish = [WeakThis, CancelFlag](bool bSuccess, const FString& Message)
-		{
-			AsyncTask(ENamedThreads::GameThread, [WeakThis, CancelFlag, bSuccess, Message]()
-			{
-				UHotUpdateManager* Self = WeakThis.Get();
-				if (!Self || CancelFlag->load())
-				{
-					return;
-				}
-				Self->LocalCopyCancelFlag.Reset();
-				Self->HandleDownloadComplete(bSuccess, Message);
-			});
-		};
-
-		int64 CompletedBytes = 0;
-		int32 CompletedFiles = 0;
-		for (const FLocalCopyTask& Task : Tasks)
-		{
-			if (CancelFlag->load())
-			{
-				return;
-			}
-
-			if (IsFileValid(Task.DestPath, Task.ExpectedSize, Task.ExpectedHash))
-			{
-				CompletedBytes += Task.ExpectedSize;
-				CompletedFiles++;
-				PostProgress(CompletedBytes, CompletedFiles);
-				continue;
-			}
-
-			PF.CreateDirectoryTree(*FPaths::GetPath(Task.DestPath));
-			if (PF.FileExists(*Task.TempPath))
-			{
-				PF.DeleteFile(*Task.TempPath);
-			}
-
-			if (!PF.CopyFile(*Task.TempPath, *Task.SourcePath))
-			{
-				Finish(false, FString::Printf(TEXT("本地文件复制失败: %s"), *Task.SourcePath));
-				return;
-			}
-
-			if (CancelFlag->load())
-			{
-				PF.DeleteFile(*Task.TempPath);
-				return;
-			}
-
-			const int64 TempSize = PF.FileSize(*Task.TempPath);
-			if (Task.ExpectedSize > 0 && TempSize != Task.ExpectedSize)
-			{
-				PF.DeleteFile(*Task.TempPath);
-				Finish(false, FString::Printf(TEXT("本地复制后文件大小不符: %s（期望 %lld，实际 %lld）"), *Task.DestPath, Task.ExpectedSize, TempSize));
-				return;
-			}
-
-			if (PF.FileExists(*Task.DestPath))
-			{
-				PF.DeleteFile(*Task.DestPath);
-			}
-			if (!PF.MoveFile(*Task.DestPath, *Task.TempPath))
-			{
-				PF.DeleteFile(*Task.TempPath);
-				Finish(false, FString::Printf(TEXT("无法写入本地热更目标文件: %s"), *Task.DestPath));
-				return;
-			}
-
-			CompletedBytes += Task.ExpectedSize;
-			CompletedFiles++;
-			PostProgress(CompletedBytes, CompletedFiles);
-		}
-
-		Finish(true, TEXT(""));
+		ActiveManifest = Manifest;
+		ActiveRoot = Root;
+		CurrentVersion = Manifest.VersionInfo;
+		bResourcesReady = true;
+		bLocalCheckRunning = false;
+		ResourceStatus = TEXT("可使用已校验的离线完整版本 ") + CurrentVersion.ToString();
+		SetState(EHotUpdateState::Success);
+		SetStage(EHotUpdateStage::Ready, ResourceStatus, 0, 0, false);
 	});
-
-	return true;
 }
 
 void UHotUpdateManager::HandleDownloadProgress(const FHotUpdateProgress& Progress)
@@ -1303,12 +850,6 @@ void UHotUpdateManager::StartFlow()
 		FlowContext.Flow->CancelFlow();
 	}
 
-	if (LocalCopyCancelFlag.IsValid())
-	{
-		LocalCopyCancelFlag->store(true);
-		LocalCopyCancelFlag.Reset();
-	}
-
 	// 重置所有中间状态
 	FlowContext.Reset();
 	VersionCheckResult = FHotUpdateVersionCheckResult();
@@ -1342,24 +883,6 @@ void UHotUpdateManager::StepFetchLatest(FControlFlowNodeRef FlowHandle)
 {
 	FlowContext.LatestFlowHandle = FlowHandle;
 	SetState(EHotUpdateState::CheckingVersion);
-
-	if (ActiveUpdateMode == EHotUpdateMode::Local)
-	{
-		FString LocalError;
-		if (!ResolveLocalManifest(FlowContext.ManifestJsonBody, FlowContext.LocalSourceRoot, FlowContext.LocalManifestDir, LocalError))
-		{
-			FailFlowAndNotify(EHotUpdateError::LocalSourceError, LocalError, FlowHandle);
-			return;
-		}
-
-		HU_LOG(this, Log, TEXT("Flow: Loaded local manifest, skipping remote latest/manifest fetch"));
-		if (FlowContext.LatestFlowHandle.IsValid())
-		{
-			FlowContext.LatestFlowHandle->ContinueFlow();
-			FlowContext.LatestFlowHandle.Reset();
-		}
-		return;
-	}
 
 	const UHotUpdateSettings* Settings = UHotUpdateSettings::Get();
 	if (!Settings)
@@ -1408,51 +931,34 @@ void UHotUpdateManager::OnLatestResponse(TSharedPtr<IHttpRequest> Request, TShar
 
 	FlowContext.LatestJsonResponse = Response->GetContentAsString();
 
-	// 解析 latest.json，检查是否有 manifestUrl
 	TSharedPtr<FJsonObject> JsonObject;
 	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(FlowContext.LatestJsonResponse);
 	if (!FJsonSerializer::Deserialize(Reader, JsonObject) || !JsonObject.IsValid())
 	{
-		HU_LOG(this, Error, TEXT("Flow: Failed to parse latest version response"));
 		FailFlowAndNotify(EHotUpdateError::ParseError, TEXT("Invalid latest version format"), FlowContext.LatestFlowHandle);
 		return;
 	}
 
-	// 查找 platforms[当前平台].manifestUrl
+	FString TargetVersion;
+	if (!JsonObject->TryGetStringField(TEXT("version"), TargetVersion)
+		|| !FHotUpdateVersionInfo::FromString(TargetVersion).bIsValid)
+	{
+		FailFlowAndNotify(EHotUpdateError::ParseError, TEXT("latest.json 缺少有效 version 字段"), FlowContext.LatestFlowHandle);
+		return;
+	}
+	JsonObject->TryGetBoolField(TEXT("allowRollback"), FlowContext.bAllowRollback);
+
 	const FString CurrentPlatform = FPlatformProperties::PlatformName();
-	const TSharedPtr<FJsonObject>* PlatformsObj = nullptr;
-	if (!JsonObject->TryGetObjectField(TEXT("platforms"), PlatformsObj) || !PlatformsObj)
-	{
-		HU_LOG(this, Error, TEXT("Flow: latest.json missing 'platforms' field"));
-		FailFlowAndNotify(EHotUpdateError::ParseError, TEXT("latest.json missing 'platforms' field"), FlowContext.LatestFlowHandle);
-		return;
-	}
-
-	const TSharedPtr<FJsonObject>* PlatformObj = nullptr;
-	if (!(*PlatformsObj)->TryGetObjectField(CurrentPlatform, PlatformObj) || !PlatformObj)
-	{
-		HU_LOG(this, Error, TEXT("Flow: Platform '%s' not found in latest.json"), *CurrentPlatform);
-		FailFlowAndNotify(EHotUpdateError::ParseError, FString::Printf(TEXT("Platform '%s' not supported"), *CurrentPlatform), FlowContext.LatestFlowHandle);
-		return;
-	}
-
-	FString FoundManifestUrl;
-	if (!(*PlatformObj)->TryGetStringField(TEXT("manifestUrl"), FoundManifestUrl) || FoundManifestUrl.IsEmpty())
-	{
-		HU_LOG(this, Error, TEXT("Flow: Platform '%s' missing 'manifestUrl'"), *CurrentPlatform);
-		FailFlowAndNotify(EHotUpdateError::ParseError, TEXT("Platform manifestUrl is empty"), FlowContext.LatestFlowHandle);
-		return;
-	}
-
 	const FString& EffectiveUrl = Response->GetEffectiveURL();
 	const FString& LatestUrl = EffectiveUrl.IsEmpty() ? Request->GetURL() : EffectiveUrl;
-	FlowContext.ManifestUrl = HotUpdateUrl::ResolveManifest(LatestUrl, FoundManifestUrl);
-	if (FlowContext.ManifestUrl.IsEmpty())
+	FlowContext.ReleaseRootUrl = HotUpdateUrl::GetDirectory(LatestUrl);
+	FlowContext.ManifestUrl = HotUpdateUrl::GetManifestUrl(LatestUrl, TargetVersion, CurrentPlatform);
+	if (FlowContext.ReleaseRootUrl.IsEmpty() || FlowContext.ManifestUrl.IsEmpty())
 	{
-		FailFlowAndNotify(EHotUpdateError::InvalidUrl, TEXT("Invalid platform manifestUrl"), FlowContext.LatestFlowHandle);
+		FailFlowAndNotify(EHotUpdateError::InvalidUrl, TEXT("无法根据 latest.json 生成平台清单地址"), FlowContext.LatestFlowHandle);
 		return;
 	}
-	HU_LOG(this, Log, TEXT("Flow: Resolved manifestUrl for %s: %s"), *CurrentPlatform, *FlowContext.ManifestUrl);
+	HU_LOG(this, Log, TEXT("Flow: Resolved manifest for %s %s: %s"), *CurrentPlatform, *TargetVersion, *FlowContext.ManifestUrl);
 
 	if (FlowContext.LatestFlowHandle.IsValid())
 	{
@@ -1468,42 +974,24 @@ void UHotUpdateManager::StepFetchManifest(FControlFlowNodeRef FlowHandle)
 {
 	FlowContext.ManifestFlowHandle = FlowHandle;
 
-	if (ActiveUpdateMode == EHotUpdateMode::Local)
+	if (FlowContext.ManifestUrl.IsEmpty())
 	{
-		// 本地模式的 Manifest JSON 已在 StepFetchLatest 中读取完成
-		if (FlowContext.ManifestFlowHandle.IsValid())
-		{
-			FlowContext.ManifestFlowHandle->ContinueFlow();
-			FlowContext.ManifestFlowHandle.Reset();
-		}
+		FailFlowAndNotify(EHotUpdateError::InvalidUrl, TEXT("清单地址为空"), FlowHandle);
 		return;
 	}
+	SetStage(EHotUpdateStage::CheckingUpdate, TEXT("正在获取资源清单"));
+	const FString Url = FlowContext.ManifestUrl;
 
-	// Step1 存入 ManifestUrl（有 manifestUrl）或 ManifestJsonBody（无 manifestUrl 的向后兼容路径）
-	if (!FlowContext.ManifestUrl.IsEmpty())
-	{
-		SetStage(EHotUpdateStage::CheckingUpdate, TEXT("正在获取资源清单"));
-		const FString Url = FlowContext.ManifestUrl;
+	TSharedRef<IHttpRequest> Request = FHttpModule::Get().CreateRequest();
+	Request->SetURL(Url);
+	Request->SetVerb(TEXT("GET"));
+	Request->SetTimeout(UHotUpdateSettings::Get()->RequestTimeout);
+	Request->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
+	VersionRequest = Request;
+	Request->OnProcessRequestComplete().BindUObject(this, &UHotUpdateManager::OnManifestResponse);
+	Request->ProcessRequest();
 
-		TSharedRef<IHttpRequest> Request = FHttpModule::Get().CreateRequest();
-		Request->SetURL(Url);
-		Request->SetVerb(TEXT("GET"));
-		Request->SetTimeout(UHotUpdateSettings::Get()->RequestTimeout);
-		Request->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
-		VersionRequest = Request;
-		Request->OnProcessRequestComplete().BindUObject(this, &UHotUpdateManager::OnManifestResponse);
-		Request->ProcessRequest();
-
-		HU_LOG(this, Log, TEXT("Flow: Fetching manifest from %s"), *Url);
-		return;
-	}
-
-	// 已经是完整的 manifest JSON，直接继续
-	HU_LOG(this, Log, TEXT("Flow: Manifest already available, continuing"));
-	if (FlowContext.ManifestFlowHandle.IsValid())
-	{
-		FlowContext.ManifestFlowHandle->ContinueFlow();
-	}
+	HU_LOG(this, Log, TEXT("Flow: Fetching manifest from %s"), *Url);
 }
 
 void UHotUpdateManager::OnManifestResponse(TSharedPtr<IHttpRequest> Request, TSharedPtr<IHttpResponse> Response, bool bSuccess)
@@ -1553,35 +1041,64 @@ void UHotUpdateManager::StepProcessVersionCheck(FControlFlowNodeRef FlowHandle)
 		FailFlowAndNotify(EHotUpdateError::InvalidVersion, Error.IsEmpty() ? TEXT("无效的服务器清单") : Error, FlowHandle);
 		return;
 	}
-	if (bResourcesReady && Server.VersionInfo < CurrentVersion)
+	// 共享文件池中的来源文件不可变。除当前挂载集合外，也保护保留的成功记录，避免更新破坏回退。
+	TArray<FHotUpdateManifest> ProtectedManifests;
+	ProtectedManifests.Add(ActiveManifest);
+	for (const FString& RecordPath : VersionStorage->GetInstallationRecords())
 	{
-		FailFlowAndNotify(EHotUpdateError::InvalidVersion, TEXT("服务器资源版本低于已安装版本，保留当前可运行资源"), FlowHandle);
+		FString RecordJson;
+		FHotUpdateManifest RecordManifest;
+		if (FFileHelper::LoadFileToString(RecordJson, *RecordPath)
+			&& UHotUpdateFileUtils::ParseManifestFromJson(RecordJson, RecordManifest))
+		{
+			ProtectedManifests.Add(MoveTemp(RecordManifest));
+		}
+	}
+	for (const FHotUpdateContainerInfo& NewContainer : Server.Containers)
+	{
+		for (const FHotUpdateManifest& ProtectedManifest : ProtectedManifests)
+		{
+			for (const FHotUpdateContainerInfo& OldContainer : ProtectedManifest.Containers)
+			{
+				if (NewContainer.OriginVersion != OldContainer.OriginVersion) continue;
+				for (const FHotUpdateFileInfo& NewFile : HotUpdateIntegrity::GetFiles(NewContainer))
+				{
+					for (const FHotUpdateFileInfo& OldFile : HotUpdateIntegrity::GetFiles(OldContainer))
+					{
+						if (NewFile.Path == OldFile.Path && (NewFile.Size != OldFile.Size || !NewFile.Hash.Equals(OldFile.Hash, ESearchCase::IgnoreCase)))
+						{
+							FailFlowAndNotify(EHotUpdateError::InvalidVersion,
+								TEXT("发布清单试图改写不可变来源文件：") + NewContainer.OriginVersion / NewFile.Path, FlowHandle);
+							return;
+						}
+					}
+				}
+			}
+		}
+	}
+	if (bResourcesReady && Server.VersionInfo < CurrentVersion && !FlowContext.bAllowRollback)
+	{
+		FailFlowAndNotify(EHotUpdateError::InvalidVersion, TEXT("服务器资源版本低于已安装版本，且 latest.json 未授权回滚"), FlowHandle);
 		return;
 	}
 	VersionCheckResult = FHotUpdateVersionCheckResult();
 	LatestVersion = Server.VersionInfo;
 	VersionCheckResult.CurrentVersion = CurrentVersion;
 	VersionCheckResult.LatestVersion = LatestVersion;
-	TArray<FString> SourceRoots;
-	SourceRoots.AddUnique(ActiveRoot);
-	if (!RepairRoot.IsEmpty()) SourceRoots.AddUnique(RepairRoot);
-	if (!CandidateRoot.IsEmpty()) SourceRoots.AddUnique(CandidateRoot);
 	CachedServerManifest = Server;
 	CachedServerManifest.InstallId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
 	CandidateRoot = VersionStorage->GetInstallationRoot(CachedServerManifest);
 	bVerificationRunning = true;
-	SetStage(EHotUpdateStage::CheckingUpdate, TEXT("正在比对文件完整性，准备修复与增量列表"));
+	SetStage(EHotUpdateStage::CheckingUpdate, TEXT("正在校验共享文件池，准备增量下载列表"));
 	const uint64 Generation = ++WorkGeneration;
-	const FString DestRoot = CandidateRoot;
-	const bool bVersionNeedsInstall = Server.VersionInfo > CurrentVersion || !bResourcesReady;
+	const FString FilesRoot = CandidateRoot;
+	const bool bVersionNeedsInstall = Server.VersionInfo != CurrentVersion || !bResourcesReady;
 	TSet<FString> InstalledNames;
 	for (const FHotUpdateContainerInfo& Container : ActiveManifest.Containers) InstalledNames.Add(Container.ContainerName);
 	TWeakObjectPtr<UHotUpdateManager> WeakThis(this);
-	Async(EAsyncExecution::ThreadPool, [WeakThis, Generation, Server, SourceRoots, DestRoot, FlowHandle, bVersionNeedsInstall, InstalledNames]()
+	Async(EAsyncExecution::ThreadPool, [WeakThis, Generation, Server, FilesRoot, FlowHandle, bVersionNeedsInstall, InstalledNames]()
 	{
 		FHotUpdateVersionCheckResult Result;
-		TArray<TPair<FString, FString>> ReusePaths;
-		FString PrepareError;
 		int32 Completed = 0;
 		for (const FHotUpdateContainerInfo& Container : Server.Containers)
 		{
@@ -1590,16 +1107,9 @@ void UHotUpdateManager::StepProcessVersionCheck(FControlFlowNodeRef FlowHandle)
 			for (const FHotUpdateFileInfo& File : HotUpdateIntegrity::GetFiles(Container))
 			{
 				FString Reason;
-				FString Source;
-				for (const FString& Root : SourceRoots)
+				const FString Existing = HotUpdateIntegrity::GetContainerDirectory(FilesRoot, Server, Container) / File.Path;
+				if (HotUpdateIntegrity::VerifyFile(Existing, File, Reason))
 				{
-					const FString Candidate = HotUpdateIntegrity::GetContainerDirectory(Root, Server, Container) / File.Path;
-					if (HotUpdateIntegrity::VerifyFile(Candidate, File, Reason)) { Source = Candidate; break; }
-				}
-				const FString Dest = HotUpdateIntegrity::GetContainerDirectory(DestRoot, Server, Container) / File.Path;
-				if (!Source.IsEmpty())
-				{
-					ReusePaths.Emplace(Source, Dest);
 					if (Missing.PakFile.Path == File.Path) Missing.PakFile = FHotUpdateFileInfo();
 					if (Missing.UtocFile.Path == File.Path) Missing.UtocFile = FHotUpdateFileInfo();
 					if (Missing.UcasFile.Path == File.Path) Missing.UcasFile = FHotUpdateFileInfo();
@@ -1618,7 +1128,7 @@ void UHotUpdateManager::StepProcessVersionCheck(FControlFlowNodeRef FlowHandle)
 			AsyncTask(ENamedThreads::GameThread, [WeakThis, Generation, Completed, Total = Server.Containers.Num()]()
 			{
 				if (UHotUpdateManager* Self = WeakThis.Get(); Self && Self->bInitialized && Self->WorkGeneration == Generation)
-					Self->SetStage(EHotUpdateStage::CheckingUpdate, TEXT("正在比对文件完整性"), Completed, Total);
+					Self->SetStage(EHotUpdateStage::CheckingUpdate, TEXT("正在校验共享文件池"), Completed, Total);
 			});
 		}
 		for (const FString& Name : InstalledNames)
@@ -1626,37 +1136,14 @@ void UHotUpdateManager::StepProcessVersionCheck(FControlFlowNodeRef FlowHandle)
 			if (!Server.Containers.ContainsByPredicate([&](const FHotUpdateContainerInfo& Container) { return Container.ContainerName == Name; }))
 				++Result.DeletedContainerCount;
 		}
-		if (bVersionNeedsInstall || !Result.UpdateContainers.IsEmpty())
-		{
-			int32 Copied = 0;
-			for (const TPair<FString, FString>& Paths : ReusePaths)
-			{
-				IFileManager::Get().MakeDirectory(*FPaths::GetPath(Paths.Value), true);
-				if (IFileManager::Get().Copy(*Paths.Value, *Paths.Key) != COPY_OK)
-				{
-					PrepareError = TEXT("无法为新安装复制已验证的文件，请检查磁盘空间与写入权限");
-					break;
-				}
-				AsyncTask(ENamedThreads::GameThread, [WeakThis, Generation, Done = ++Copied, Total = ReusePaths.Num()]()
-				{
-					if (UHotUpdateManager* Self = WeakThis.Get(); Self && Self->bInitialized && Self->WorkGeneration == Generation)
-						Self->SetStage(EHotUpdateStage::CheckingUpdate, TEXT("正在准备已验证的可复用文件"), Done, Total);
-				});
-			}
-		}
-		AsyncTask(ENamedThreads::GameThread, [WeakThis, Generation, Result, FlowHandle, PrepareError]() mutable
+		AsyncTask(ENamedThreads::GameThread, [WeakThis, Generation, Result, FlowHandle, bVersionNeedsInstall]() mutable
 		{
 			UHotUpdateManager* Self = WeakThis.Get();
 			if (!Self || !Self->bInitialized || Self->WorkGeneration != Generation) return;
 			Self->bVerificationRunning = false;
-			if (!PrepareError.IsEmpty())
-			{
-				Self->FailFlowAndNotify(EHotUpdateError::LocalSourceError, PrepareError, FlowHandle);
-				return;
-			}
 			Result.LatestVersion = Self->LatestVersion;
 			Result.CurrentVersion = Self->CurrentVersion;
-			Result.bHasUpdate = Self->LatestVersion > Self->CurrentVersion || !Result.UpdateContainers.IsEmpty() || !Self->bResourcesReady;
+			Result.bHasUpdate = bVersionNeedsInstall || !Result.UpdateContainers.IsEmpty();
 			Self->VersionCheckResult = Result;
 			Self->FlowContext.bVersionCheckHasUpdate = Result.bHasUpdate;
 			Self->SetState(Result.bHasUpdate ? EHotUpdateState::UpdateAvailable : EHotUpdateState::Idle);

@@ -7,7 +7,6 @@
 namespace HotUpdateUrl
 {
 	FString GetDirectory(const FString& Url);
-	FString ResolveManifest(const FString& LatestUrl, const FString& ManifestReference);
-	FString GetContainerDirectory(const FString& ManifestDirectory, const FString& ManifestVersion,
-		const FString& ContainerVersion, const FString& Platform);
+	FString GetManifestUrl(const FString& LatestUrl, const FString& Version, const FString& Platform);
+	FString GetContainerDirectory(const FString& ReleaseRoot, const FString& OriginVersion, const FString& Platform);
 }

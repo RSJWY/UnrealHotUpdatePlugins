@@ -31,13 +31,13 @@ GameDefaultMap=/HotUpdatePlugin/Maps/Start.Start
 ManifestUrl="http://your-server/hotpatch/latest.json"
 
 [Behavior]
-; UpdateMode=Online 走 HTTP 联机更新；UpdateMode=Local 读取 LocalSourceDirectory 手动拷贝的热更资源
+; UpdateMode=Online 走 HTTP 联机更新；UpdateMode=Local 直接读取并加载离线完整资源目录
 UpdateMode=Online
 bAutoCheckOnStartup=True
 bAutoDownload=True
 
 [Storage]
-; Local 模式下：手动拷贝的目录（含 latest.json + <版本>/<平台>/manifest.json 与 Paks，或单份 manifest.json 目录）
+; Local 模式下：发布整理 Tab 生成的完整目录（根 manifest.json + <originVersion>/Paks/...）
 LocalSourceDirectory="LocalHotUpdate"
 
 [Launcher]
@@ -46,7 +46,7 @@ bAutoEnterTargetMap=True
 ```
 
 - `TargetGameMap`：热更完成（无更新或补丁应用成功）后自动打开的正式游戏地图，也可以写短地图名（如 `Lvl_TopDown`）。
-- `ManifestUrl`：联机模式只需配置这个入口地址。清单和补丁放在同一版本目录，发布方式见 [Wiki](Wiki/PackagingAndUpdates.md#配置联机发布地址)。
+- `ManifestUrl`：联机模式只需配置 `latest.json` 入口地址。客户端按版本号、运行时平台和 `originVersion` 生成后续 URL，发布方式见 [Wiki](Wiki/PackagingAndUpdates.md#后续发布资源补丁)。
 - `bAutoEnterTargetMap=True`：自动放行进入主地图；设为 `False` 时停留在启动页，由玩家点击“进入游戏”或上层蓝图接管。
 - 若 `bAutoCheckOnStartup=False`，启动页保留“检查更新”按钮，由玩家点击或业务代码调用 `CheckForUpdate()`。
 - 若 `bAutoDownload=False`，检测到更新后界面会出现“下载更新”按钮，点击后调用 `StartDownload()`。

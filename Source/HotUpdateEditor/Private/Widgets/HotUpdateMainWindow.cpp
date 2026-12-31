@@ -7,6 +7,7 @@
 #include "Widgets/HotUpdateVersionDiffPanel.h"
 #include "Widgets/HotUpdatePakViewerPanel.h"
 #include "Widgets/HotUpdateVersionManagementPanel.h"
+#include "Widgets/HotUpdateReleaseOrganizationPanel.h"
 #include "EditorStyleSet.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Docking/TabManager.h"
@@ -92,6 +93,7 @@ void SHotUpdateMainWindow::SetInitialTab(int32 TabIndex)
 	case 3: TabId = HotUpdateTabIds::VersionDiff;    break;
 	case 4: TabId = HotUpdateTabIds::PakViewer;      break;
 	case 5: TabId = HotUpdateTabIds::VersionManagement; break;
+	case 6: TabId = HotUpdateTabIds::ReleaseOrganization; break;
 	default: TabId = HotUpdateTabIds::BaseVersion;   break;
 	}
 
@@ -109,7 +111,7 @@ void SHotUpdateMainWindow::FillWindowMenu(FMenuBuilder& MenuBuilder, const TShar
 
 TSharedRef<FTabManager::FLayout> SHotUpdateMainWindow::CreateDefaultLayout()
 {
-	return FTabManager::NewLayout("HotUpdate_MainLayout_v3")
+	return FTabManager::NewLayout("HotUpdate_MainLayout_v4")
 		->AddArea
 		(
 			FTabManager::NewPrimaryArea()
@@ -123,6 +125,7 @@ TSharedRef<FTabManager::FLayout> SHotUpdateMainWindow::CreateDefaultLayout()
 				->AddTab(HotUpdateTabIds::VersionDiff, ETabState::OpenedTab)
 				->AddTab(HotUpdateTabIds::PakViewer, ETabState::OpenedTab)
 				->AddTab(HotUpdateTabIds::VersionManagement, ETabState::OpenedTab)
+				->AddTab(HotUpdateTabIds::ReleaseOrganization, ETabState::OpenedTab)
 				->SetForegroundTab(HotUpdateTabIds::BaseVersion)
 			)
 		);
@@ -167,6 +170,12 @@ void SHotUpdateMainWindow::RegisterTabSpawners(const TSharedPtr<FTabManager>& In
 		FOnSpawnTab::CreateSP(this, &SHotUpdateMainWindow::OnSpawnVersionManagementTab))
 		.SetDisplayName(LOCTEXT("VersionManagementTab", "版本管理"))
 		.SetTooltipText(LOCTEXT("VersionManagementTabTooltip", "管理已注册版本"))
+		.SetGroup(HotUpdateGroup);
+
+	InTabManager->RegisterTabSpawner(HotUpdateTabIds::ReleaseOrganization,
+		FOnSpawnTab::CreateSP(this, &SHotUpdateMainWindow::OnSpawnReleaseOrganizationTab))
+		.SetDisplayName(LOCTEXT("ReleaseOrganizationTab", "发布整理"))
+		.SetTooltipText(LOCTEXT("ReleaseOrganizationTabTooltip", "按需生成联机发布目录或离线完整目录"))
 		.SetGroup(HotUpdateGroup);
 }
 
@@ -242,6 +251,18 @@ TSharedRef<SDockTab> SHotUpdateMainWindow::OnSpawnVersionManagementTab(const FSp
 		[
 			SAssignNew(MutableThis->VersionManagementPanel, SHotUpdateVersionManagementPanel)
 			.OnCreatePatch(MutableThis, &SHotUpdateMainWindow::CreatePatchFromVersion)
+		];
+}
+
+TSharedRef<SDockTab> SHotUpdateMainWindow::OnSpawnReleaseOrganizationTab(const FSpawnTabArgs& Args) const
+{
+	SHotUpdateMainWindow* MutableThis = const_cast<SHotUpdateMainWindow*>(this);
+	return SNew(SDockTab)
+		.TabRole(PanelTab)
+		.CanEverClose(false)
+		.Label(LOCTEXT("ReleaseOrganizationTab", "发布整理"))
+		[
+			SAssignNew(MutableThis->ReleaseOrganizationPanel, SHotUpdateReleaseOrganizationPanel)
 		];
 }
 

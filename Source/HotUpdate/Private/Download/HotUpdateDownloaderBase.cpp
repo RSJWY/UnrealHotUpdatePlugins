@@ -26,42 +26,27 @@ void UHotUpdateDownloaderBase::AddDownloadTask(const FString& Url, const FString
 	HU_LOG(this, Warning, TEXT("UHotUpdateDownloaderBase::AddDownloadTask called on base class. Override in platform-specific subclass."));
 }
 
-void UHotUpdateDownloaderBase::AddContainerDownloadTasks(const TArray<FHotUpdateContainerInfo>& Containers, const FString& BaseUrl, const FString& SaveDir)
-{
-	// 显式配置 ResourceBaseUrl 的旧发布目录按 <版本>/<平台> 查找容器。
-	const FString PlatformName = FPlatformProperties::PlatformName();
-	for (const FHotUpdateContainerInfo& Container : Containers)
-	{
-		const FString ContainerDirectory = Container.Version.IsEmpty() || BaseUrl.IsEmpty()
-			? BaseUrl : BaseUrl / Container.Version / PlatformName;
-		AddContainerFiles(Container, ContainerDirectory, SaveDir);
-	}
-	HU_LOG(this, Log, TEXT("Added %d container download tasks"), Containers.Num());
-}
-
 void UHotUpdateDownloaderBase::AddManifestDownloadTasks(const TArray<FHotUpdateContainerInfo>& Containers,
-	const FString& ManifestDirectory, const FString& ManifestVersion, const FString& SaveDir)
+	const FString& ReleaseRootUrl, const FString& FilesRoot)
 {
 	const FString PlatformName = FPlatformProperties::PlatformName();
 	for (const FHotUpdateContainerInfo& Container : Containers)
 	{
-		const FString ContainerDirectory = HotUpdateUrl::GetContainerDirectory(ManifestDirectory, ManifestVersion,
-			Container.Version, PlatformName);
-		AddContainerFiles(Container, ContainerDirectory, SaveDir);
+		const FString ContainerDirectory = HotUpdateUrl::GetContainerDirectory(ReleaseRootUrl, Container.OriginVersion, PlatformName);
+		AddContainerFiles(Container, ContainerDirectory, FilesRoot);
 	}
-	HU_LOG(this, Log, TEXT("Added %d container download tasks from manifest"), Containers.Num());
+	HU_LOG(this, Log, TEXT("Added %d container download tasks from explicit origin versions"), Containers.Num());
 }
 
 void UHotUpdateDownloaderBase::AddContainerFiles(const FHotUpdateContainerInfo& Container,
 	const FString& ContainerDirectory, const FString& SaveDir)
 {
-	const FString ContainerSaveDir = Container.Version.IsEmpty() ? SaveDir : FPaths::GetPath(SaveDir) / Container.Version;
+	const FString ContainerSaveDir = Container.OriginVersion.IsEmpty() ? FString() : SaveDir / Container.OriginVersion;
 	auto DownloadFile = [&](const FHotUpdateFileInfo& File)
 	{
-		if (!File.Path.IsEmpty() && File.Size > 0)
+		if (!File.Path.IsEmpty() && File.Size > 0 && !ContainerSaveDir.IsEmpty() && !ContainerDirectory.IsEmpty())
 		{
-			const FString Url = ContainerDirectory.IsEmpty() ? Container.CustomDownloadUrl : ContainerDirectory / File.Path;
-			AddDownloadTask(Url, ContainerSaveDir / File.Path, File.Size, File.Hash);
+			AddDownloadTask(ContainerDirectory / File.Path, ContainerSaveDir / File.Path, File.Size, File.Hash);
 		}
 	};
 	DownloadFile(Container.UtocFile);

@@ -36,7 +36,6 @@ public:
 	static FHotUpdatePakMetadata ParsePakMetadata(const FString& PakPath);
 
 	/// 生成 Pak 挂载顺序
-	static int32 CalculatePakOrder(const FHotUpdateVersionInfo& Version);
 
 private:
 	bool MountPakInternal(const FString& PakPath, int32 PakOrder, const FString& EncryptionKey, bool bMountIoStore);

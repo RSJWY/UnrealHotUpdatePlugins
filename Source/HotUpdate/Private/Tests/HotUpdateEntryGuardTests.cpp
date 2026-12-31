@@ -25,6 +25,12 @@ bool FHotUpdateEntryGuardTest::RunTest(const FString& Parameters)
 	Manager->bResourcesReady = true;
 	Manager->CurrentState = EHotUpdateState::Failed;
 	TestTrue(TEXT("Update failure preserves usable local resources"), Manager->CanEnterGame());
+	Manager->ActiveUpdateMode = EHotUpdateMode::Local;
+	Manager->bMinimalPackage = false;
+	Manager->bResourcesReady = false;
+	TestFalse(TEXT("Offline full base cannot bypass failed package validation"), Manager->CanEnterGame());
+	Manager->ActiveUpdateMode = EHotUpdateMode::Online;
+	Manager->bResourcesReady = true;
 	Manager->bVerificationRunning = true;
 	TestFalse(TEXT("Entry blocked while full set is being verified"), Manager->CanEnterGame());
 	Manager->bVerificationRunning = false;

@@ -23,7 +23,7 @@ namespace HotUpdateContainerTests
 		FHotUpdateContainerInfo Container;
 		Container.ContainerName = TEXT("Patch_1.0.1_P");
 		Container.ContainerType = EHotUpdateContainerType::Patch;
-		Container.Version = TEXT("1.0.1");
+		Container.OriginVersion = TEXT("1.0.1");
 		Container.UtocFile = MakeFile(TEXT("Paks/Patch_1.0.1_P.utoc"), 11, TEXT("utoc-hash"));
 		Container.UcasFile = MakeFile(TEXT("Paks/Patch_1.0.1_P.ucas"), 22, TEXT("ucas-hash"));
 		Container.PakFile = MakeFile(TEXT("Paks/Patch_1.0.1_P.pak"), 33, TEXT("pak-hash"));
@@ -49,7 +49,7 @@ bool FHotUpdateManifestContainerFilesTest::RunTest(const FString& Parameters)
 	FHotUpdateContainerInfo PakContainer;
 	PakContainer.ContainerName = TEXT("LegacyPatch");
 	PakContainer.ContainerType = EHotUpdateContainerType::Patch;
-	PakContainer.Version = TEXT("1.0.0");
+	PakContainer.OriginVersion = TEXT("1.0.0");
 	PakContainer.PakFile = MakeFile(TEXT("Paks/LegacyPatch.pak"), 66, TEXT("legacy-pak-hash"));
 	Manifest.Containers.Add(PakContainer);
 
@@ -65,7 +65,7 @@ bool FHotUpdateManifestContainerFilesTest::RunTest(const FString& Parameters)
 
 	const FHotUpdateContainerInfo& ParsedIoStore = Parsed.Containers[0];
 	TestEqual(TEXT("Container name"), ParsedIoStore.ContainerName, IoStoreContainer.ContainerName);
-	TestEqual(TEXT("Container version"), ParsedIoStore.Version, IoStoreContainer.Version);
+	TestEqual(TEXT("Container version"), ParsedIoStore.OriginVersion, IoStoreContainer.OriginVersion);
 	TestTrue(TEXT("Container type"), ParsedIoStore.ContainerType == EHotUpdateContainerType::Patch);
 	TestTrue(TEXT("Utoc file"), ParsedIoStore.UtocFile == IoStoreContainer.UtocFile);
 	TestTrue(TEXT("Ucas file"), ParsedIoStore.UcasFile == IoStoreContainer.UcasFile);
@@ -122,8 +122,8 @@ bool FHotUpdateManifestDownloadTasksTest::RunTest(const FString& Parameters)
 	UHotUpdateHttpDownloader* Downloader = NewObject<UHotUpdateHttpDownloader>(GetTransientPackage());
 	Downloader->Initialize(0);
 	const TArray<FHotUpdateContainerInfo> Containers = { MakeIoStoreContainer() };
-	Downloader->AddManifestDownloadTasks(Containers, TEXT("http://localhost/1.0.1/Windows"),
-		TEXT("1.0.1"), FPaths::ProjectSavedDir() / TEXT("HotUpdateTests/1.0.1"));
+	Downloader->AddManifestDownloadTasks(Containers, TEXT("http://localhost"),
+		FPaths::ProjectSavedDir() / TEXT("HotUpdateTests/Files"));
 	Downloader->StartDownload();
 
 	const FHotUpdateProgress Progress = Downloader->GetProgress();

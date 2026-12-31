@@ -185,19 +185,10 @@ private:
 	FHotUpdateStageSnapshot StageSnapshot;
 	void InitializeDownloader(const UHotUpdateSettings& Settings);
 	void RestoreLocalPackages(int32 RecordIndex = 0);
+	void RestoreOfflinePackage();
 	void ScheduleAutoCheck();
 	void CancelAutoCheck();
 	void StopActiveWork();
-
-	/// 本地模式：从手动拷贝目录复制差异容器到本地 Pak 存储目录
-	bool StartLocalCopy();
-
-	/// 本地模式：定位并读取 latest.json / manifest.json，解析本地资源根目录
-	bool ResolveLocalManifest(
-		FString& OutManifestJson,
-		FString& OutLocalSourceRoot,
-		FString& OutLocalManifestDir,
-		FString& OutErrorMessage) const;
 
 	/// 计算增量下载列表（Container 级对比）
 	void CalculateIncrementalDownload(
@@ -245,9 +236,6 @@ private:
 	/// 子系统是否已完成初始化（Deinitialize 后拒绝新的更新请求）
 	bool bInitialized;
 
-	/// 本地后台复制任务的取消标记
-	TSharedPtr<std::atomic<bool>> LocalCopyCancelFlag;
-
 	/// 当前版本
 	UPROPERTY(Transient)
 	FHotUpdateVersionInfo CurrentVersion;
@@ -290,10 +278,10 @@ private:
 		TSharedPtr<FControlFlowNode> ApplyFlowHandle;
 		FString LatestJsonResponse;
 		FString ManifestUrl;
+		FString ReleaseRootUrl;
 		FString ManifestJsonBody;
-		FString LocalSourceRoot;
-		FString LocalManifestDir;
 		bool bVersionCheckHasUpdate = false;
+		bool bAllowRollback = false;
 
 		/// 重置所有中间状态
 		void Reset()
@@ -305,10 +293,10 @@ private:
 			ApplyFlowHandle.Reset();
 			LatestJsonResponse.Empty();
 			ManifestUrl.Empty();
+			ReleaseRootUrl.Empty();
 			ManifestJsonBody.Empty();
-			LocalSourceRoot.Empty();
-			LocalManifestDir.Empty();
 			bVersionCheckHasUpdate = false;
+			bAllowRollback = false;
 		}
 	};
 

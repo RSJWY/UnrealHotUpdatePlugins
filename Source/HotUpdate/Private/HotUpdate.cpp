@@ -30,6 +30,24 @@ namespace HotUpdateLog
 			? EPrintPreset::LogError
 			: (Severity == ELogSeverity::Warning ? EPrintPreset::LogWarn : EPrintPreset::LogInfo);
 
+		// 引擎退出阶段 ALS 的 DeveloperSettings 可能已销毁，不能再通过 ALS 输出。
+		if (!UALS_Settings::Get())
+		{
+			if (Severity == ELogSeverity::Error)
+			{
+				UE_LOG(LogHotUpdate, Error, TEXT("%s"), *Message);
+			}
+			else if (Severity == ELogSeverity::Warning)
+			{
+				UE_LOG(LogHotUpdate, Warning, TEXT("%s"), *Message);
+			}
+			else
+			{
+				UE_LOG(LogHotUpdate, Log, TEXT("%s"), *Message);
+			}
+			return;
+		}
+
 		// 使用 ALS 预设输出（默认 LogOnly）；文件日志开关由 ALS 设置控制。
 		FPrintConfig Config = UALS_Settings::GetConfigFromPreset(Preset);
 		Config.LogSeverity = Severity;
@@ -49,7 +67,8 @@ public:
 
 	virtual void ShutdownModule() override
 	{
-		HU_LOG(nullptr, Log, TEXT("HotUpdate module shutdown"));
+		// 退出时不访问 ALS；此时其配置对象可能已随其他模块销毁。
+		UE_LOG(LogHotUpdate, Log, TEXT("HotUpdate module shutdown"));
 	}
 };
 

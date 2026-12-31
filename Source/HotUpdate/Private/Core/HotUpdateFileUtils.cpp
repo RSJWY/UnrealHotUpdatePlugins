@@ -246,7 +246,7 @@ bool UHotUpdateFileUtils::ParseManifestFromJson(const FString& JsonString, FHotU
 				}
 			}
 
-			ContainerObject->TryGetStringField(TEXT("version"), Container.Version);
+			ContainerObject->TryGetStringField(TEXT("originVersion"), Container.OriginVersion);
 			OutManifest.Containers.Add(Container);
 		}
 	}
@@ -305,7 +305,7 @@ FString UHotUpdateFileUtils::ManifestToJsonString(const FHotUpdateManifest& Mani
 		ContainerObject->SetStringField(TEXT("containerType"),
 			Container.ContainerType == EHotUpdateContainerType::Base ? TEXT("base") : TEXT("patch"));
 
-		ContainerObject->SetStringField(TEXT("version"), Container.Version);
+		ContainerObject->SetStringField(TEXT("originVersion"), Container.OriginVersion);
 
 		ContainersArray.Add(MakeShareable(new FJsonValueObject(ContainerObject)));
 	}

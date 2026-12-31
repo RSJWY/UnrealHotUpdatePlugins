@@ -44,11 +44,8 @@ public:
 
 	// == 服务器配置 ==
 
-	/// 版本检查 URL（latest.json，返回最新版本号和 manifest 地址）
+	/// 版本检查 URL（latest.json，只包含目标资源版本号和可选回滚授权）
 	FString ManifestUrl;
-
-	/// 旧发布布局的资源下载根地址。为空时从清单所在目录下载。
-	FString ResourceBaseUrl;
 
 	/// 请求超时时间（秒，最小 1）
 	float RequestTimeout;
@@ -83,7 +80,7 @@ public:
 	/// 更新模式：Online 联机下载 / Local 本地拷贝
 	EHotUpdateMode UpdateMode;
 
-	/// 本地模式资源目录（手动拷贝的 latest.json / 版本目录或 manifest.json 所在目录）
+	/// 离线完整资源目录（包含 manifest.json 和 <originVersion>/Paks/...）
 	FString LocalSourceDirectory;
 
 	/// 启动时自动检查更新

@@ -1253,7 +1253,7 @@ bool FHotUpdateBaseVersionBuilder::BuildManifestJson(
 		ChunkObject->SetStringField(TEXT("containerName"), Container.ContainerName);
 		ChunkObject->SetStringField(TEXT("containerType"),
 			Container.ContainerType == EHotUpdateContainerType::Base ? TEXT("base") : TEXT("patch"));
-		ChunkObject->SetStringField(TEXT("version"), CurrentConfig.VersionString);
+		ChunkObject->SetStringField(TEXT("originVersion"), CurrentConfig.VersionString);
 
 		UHotUpdateFileUtils::WriteContainerFilesToJson(*ChunkObject, Container);
 

@@ -293,9 +293,9 @@ struct HOTUPDATE_API FHotUpdateContainerInfo
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Container")
 	EHotUpdateContainerType ContainerType;
 
-	/// 容器所属版本
+	/// 文件来源版本：只用于定位不可变文件，不参与版本比较或挂载顺序
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Container")
-	FString Version;
+	FString OriginVersion;
 
 	/// 下载 URL（可选覆盖）
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Container")
@@ -303,7 +303,7 @@ struct HOTUPDATE_API FHotUpdateContainerInfo
 
 	FHotUpdateContainerInfo()
 		: ContainerType(EHotUpdateContainerType::Base)
-		, Version(TEXT(""))
+		, OriginVersion(TEXT(""))
 	{
 	}
 

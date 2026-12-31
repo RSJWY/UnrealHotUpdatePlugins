@@ -16,13 +16,6 @@ void FHotUpdatePakManager::Initialize(const FString& InPakDirectory)
 {
 	PakDirectory = InPakDirectory;
 
-	// 确保目录存在
-	IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
-	if (!PlatformFile.DirectoryExists(*PakDirectory))
-	{
-		PlatformFile.CreateDirectoryTree(*PakDirectory);
-	}
-
 	HU_LOG(nullptr, Log, TEXT("PakManager initialized. Directory: %s"), *PakDirectory);
 }
 
@@ -173,12 +166,12 @@ int32 FHotUpdatePakManager::MountManifestPaks(const FHotUpdateManifest& Manifest
 	TArray<FString> NewlyMountedPaks;
 	int32 MountedCount = 0;
 
-	for (const FHotUpdateContainerInfo& Container : Manifest.Containers)
+	for (int32 ContainerIndex = 0; ContainerIndex < Manifest.Containers.Num(); ++ContainerIndex)
 	{
-		// 各容器从自己版本目录挂载，用自己的版本计算挂载顺序
-		const FString ContainerPakDir = Container.Version.IsEmpty() ? PakDirectory / FallbackVersion.ToString() : PakDirectory / Container.Version;
-		const FHotUpdateVersionInfo ContainerVersion = Container.Version.IsEmpty() ? FallbackVersion : FHotUpdateVersionInfo::FromString(Container.Version);
-		const int32 PakOrder = CalculatePakOrder(ContainerVersion);
+		const FHotUpdateContainerInfo& Container = Manifest.Containers[ContainerIndex];
+		// 物理目录只负责定位不可变来源文件；应用顺序完全由清单数组决定。
+		const FString ContainerPakDir = PakDirectory / Container.OriginVersion;
+		const int32 PakOrder = 1000 + ContainerIndex;
 
 		const bool bIoStore = !Container.UtocFile.Path.IsEmpty();
 		const FString PakPath = ContainerPakDir / Container.PakFile.Path;
@@ -320,21 +313,4 @@ FHotUpdatePakMetadata FHotUpdatePakManager::ParsePakMetadata(const FString& PakP
 	}
 
 	return Metadata;
-}
-
-int32 FHotUpdatePakManager::CalculatePakOrder(const FHotUpdateVersionInfo& Version)
-{
-	// Pak 顺序规则：
-	// 1. 基础 Pak (Chunk 0) 优先级最低
-	// 2. 更高版本的 Pak 优先级更高
-	// 3. 补丁 Pak 优先级最高
-
-	int32 BaseOrder = 100; // 基础顺序
-
-	// 版本号影响顺序
-	BaseOrder += Version.MajorVersion * 10000;
-	BaseOrder += Version.MinorVersion * 100;
-	BaseOrder += Version.PatchVersion;
-
-	return BaseOrder;
 }

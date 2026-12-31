@@ -30,7 +30,7 @@ TArray<FHotUpdateFileInfo> HotUpdateIntegrity::GetFiles(const FHotUpdateContaine
 
 FString HotUpdateIntegrity::GetContainerDirectory(const FString& Root, const FHotUpdateManifest& Manifest, const FHotUpdateContainerInfo& Container)
 {
-	return Root / (Container.Version.IsEmpty() ? Manifest.VersionInfo.ToString() : Container.Version);
+	return Root / Container.OriginVersion;
 }
 
 bool HotUpdateIntegrity::VerifyFile(const FString& Path, const FHotUpdateFileInfo& File, FString& Error)
@@ -67,7 +67,7 @@ bool HotUpdateIntegrity::ValidateManifest(const FHotUpdateManifest& Manifest, co
 	TSet<FString> Names, Paths;
 	for (const FHotUpdateContainerInfo& Container : Manifest.Containers)
 	{
-		const FString Version = Container.Version.IsEmpty() ? Manifest.VersionInfo.ToString() : Container.Version;
+		const FString& Version = Container.OriginVersion;
 		if (Container.ContainerName.IsEmpty() || Names.Contains(Container.ContainerName)
 			|| !FHotUpdateVersionInfo::FromString(Version).bIsValid || Container.PakFile.Path.IsEmpty()
 			|| (Container.UtocFile.Path.IsEmpty() != Container.UcasFile.Path.IsEmpty())
