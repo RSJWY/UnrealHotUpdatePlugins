@@ -5,7 +5,7 @@
 #include "ALS_Globals.h"
 #include "ALS_Settings.h"
 
-// 日志分类定义（保留用于级别过滤，实际日志输出经由 ALS）
+// HU_LOG 的级别过滤与模块退出时的原生日志共用此分类。
 DEFINE_LOG_CATEGORY(LogHotUpdate);
 
 namespace HotUpdateLog
@@ -49,7 +49,8 @@ public:
 
 	virtual void ShutdownModule() override
 	{
-		HU_LOG(nullptr, Log, TEXT("HotUpdate module shutdown"));
+		// UObject 系统可能已关闭，不能再通过 ALS 读取设置对象。
+		UE_LOG(LogHotUpdate, Log, TEXT("HotUpdate module shutdown"));
 	}
 };
 
