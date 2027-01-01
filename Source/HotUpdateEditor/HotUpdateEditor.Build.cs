@@ -22,6 +22,7 @@ public class HotUpdateEditor : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
+			"HotUpdateCore",
 			"Projects",
 			"UnrealEd",
 			"AssetRegistry",

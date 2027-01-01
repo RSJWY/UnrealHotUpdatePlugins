@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "HotUpdateEditor.h"
+#include "CoreGlobals.h"
 #include "HotUpdateEditorStyle.h"
 #include "Widgets/HotUpdateMainWindow.h"
 #include "ToolMenus.h"
@@ -63,6 +64,11 @@ static void RegisterHotUpdateTabSpawner()
 /** 全局打开热更新工具窗口 */
 void HotUpdateOpenTab(int32 InitialTab)
 {
+	if (IsRunningCommandlet())
+	{
+		return;
+	}
+
 	FHotUpdatePendingData::InitialTab = InitialTab;
 
 	if (FHotUpdatePendingData::bNeedReRegisterSpawner)
@@ -83,27 +89,43 @@ public:
 	{
 		UE_LOG(LogHotUpdateEditor, Log, TEXT("HotUpdateEditor module started"));
 
-		// 初始化样式
+		if (IsRunningCommandlet())
+		{
+			UE_LOG(LogHotUpdateEditor, Log, TEXT("HotUpdateEditor UI skipped (commandlet)"));
+			return;
+		}
+		if (bUIInitialized)
+		{
+			return;
+		}
+
 		FHotUpdateEditorStyle::Initialize();
-
-		// 注册菜单
-		RegisterMenus();
-
-		// 注册Tab
 		RegisterHotUpdateTabSpawner();
+		bUIInitialized = true;
+
+		// ToolMenus 已就绪时会同步执行回调，只有延迟执行时才返回有效句柄。
+		MenuStartupHandle = UToolMenus::RegisterStartupCallback(
+			FSimpleMulticastDelegate::FDelegate::CreateRaw(this, &FHotUpdateEditorModule::RegisterMenus));
 	}
 
 	virtual void ShutdownModule() override
 	{
-		// 取消注册 ToolMenus 回调
-		UToolMenus::UnRegisterStartupCallback(this);
-		UToolMenus::UnregisterOwner(this);
-
-		// 取消注册 Tab Spawner
-		FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(HotUpdateTabName);
-
-		// 清理样式
-		FHotUpdateEditorStyle::Shutdown();
+		if (MenuStartupHandle.IsValid())
+		{
+			UToolMenus::UnRegisterStartupCallback(MenuStartupHandle);
+			MenuStartupHandle.Reset();
+		}
+		if (bMenusRegistered)
+		{
+			UToolMenus::UnregisterOwner(this);
+			bMenusRegistered = false;
+		}
+		if (bUIInitialized)
+		{
+			FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(HotUpdateTabName);
+			FHotUpdateEditorStyle::Shutdown();
+			bUIInitialized = false;
+		}
 
 		UE_LOG(LogHotUpdateEditor, Log, TEXT("HotUpdateEditor module shutdown"));
 	}
@@ -111,49 +133,45 @@ public:
 private:
 	void RegisterMenus()
 	{
-		// 使用 FToolMenuOwnerScoped 确保正确的所有权和清理
-		FToolMenuOwnerScoped OwnerScoped(this);
-
-		// 扩展工具菜单
-		UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateLambda([this]()
+		MenuStartupHandle.Reset();
+		if (bMenusRegistered)
 		{
-			FToolMenuOwnerScoped MenuOwnerScoped(this);
+			return;
+		}
 
-			// 在工具菜单下添加热更新菜单
-			UToolMenu* ToolsMenu = UToolMenus::Get()->ExtendMenu("LevelEditor.MainMenu.Tools");
-			FToolMenuSection& Section = ToolsMenu->FindOrAddSection("HotUpdate");
+		FToolMenuOwnerScoped OwnerScoped(this);
+		const FUIAction OpenTools(FExecuteAction::CreateStatic(&HotUpdateOpenTab, 0));
 
-			Section.Label = LOCTEXT("HotUpdateSection", "热更新");
-			Section.InsertPosition = FToolMenuInsert("Programming", EToolMenuInsertType::Before);
+		UToolMenu* ToolsMenu = UToolMenus::Get()->ExtendMenu("LevelEditor.MainMenu.Tools");
+		FToolMenuSection& Section = ToolsMenu->FindOrAddSection("HotUpdate");
+		Section.Label = LOCTEXT("HotUpdateSection", "热更新");
+		Section.InsertPosition = FToolMenuInsert("Programming", EToolMenuInsertType::Before);
+		Section.AddMenuEntry(
+			"HotUpdateTools",
+			LOCTEXT("HotUpdateTools", "热更新工具"),
+			LOCTEXT("HotUpdateToolsTooltip", "打开热更新工具窗口（包含打包和版本比较功能）"),
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "MainFrame.CookContent"),
+			OpenTools
+		);
 
-			// 热更新工具（统一入口）
-			Section.AddMenuEntry(
-				"HotUpdateTools",
-				LOCTEXT("HotUpdateTools", "热更新工具"),
-				LOCTEXT("HotUpdateToolsTooltip", "打开热更新工具窗口（包含打包和版本比较功能）"),
-				FSlateIcon(FAppStyle::GetAppStyleSetName(), "MainFrame.CookContent"),
-				FUIAction(FExecuteAction::CreateLambda([this]()
-				{
-					HotUpdateOpenTab(0);
-				}))
-			);
+		UToolMenu* PlayToolBar = UToolMenus::Get()->ExtendMenu("LevelEditor.LevelEditorToolBar.PlayToolBar");
+		FToolMenuSection& ToolbarSection = PlayToolBar->FindOrAddSection("HotUpdate");
+		ToolbarSection.InsertPosition = FToolMenuInsert("Play", EToolMenuInsertType::After);
+		ToolbarSection.AddEntry(FToolMenuEntry::InitToolBarButton(
+			"HotUpdateToolsToolbar",
+			OpenTools,
+			LOCTEXT("HotUpdateToolbarLabel", "热更新"),
+			LOCTEXT("HotUpdateToolbarTooltip", "打开热更新工具窗口（包含打包和版本比较功能）"),
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "MainFrame.CookContent")
+		));
 
-			UToolMenu* PlayToolBar = UToolMenus::Get()->ExtendMenu("LevelEditor.LevelEditorToolBar.PlayToolBar");
-			FToolMenuSection& ToolbarSection = PlayToolBar->FindOrAddSection("HotUpdate");
-			ToolbarSection.InsertPosition = FToolMenuInsert("Play", EToolMenuInsertType::After);
-
-			ToolbarSection.AddEntry(FToolMenuEntry::InitToolBarButton(
-				"HotUpdateToolsToolbar",
-				FUIAction(FExecuteAction::CreateLambda([this]()
-				{
-					HotUpdateOpenTab(0);
-				})),
-				LOCTEXT("HotUpdateToolbarLabel", "热更新"),
-				LOCTEXT("HotUpdateToolbarTooltip", "打开热更新工具窗口（包含打包和版本比较功能）"),
-				FSlateIcon(FAppStyle::GetAppStyleSetName(), "MainFrame.CookContent")
-			));
-		}));
+		bMenusRegistered = true;
+		UE_LOG(LogHotUpdateEditor, Log, TEXT("HotUpdateEditor menus registered: HotUpdateTools, HotUpdateToolsToolbar"));
 	}
+
+	FDelegateHandle MenuStartupHandle;
+	bool bUIInitialized = false;
+	bool bMenusRegistered = false;
 };
 
 #undef LOCTEXT_NAMESPACE

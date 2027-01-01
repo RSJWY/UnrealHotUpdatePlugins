@@ -38,6 +38,11 @@
 			]
 		},
 		{
+			"Name": "HotUpdateCore",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		},
+		{
 			"Name": "HotUpdateEditor",
 			"Type": "Editor",
 			"LoadingPhase": "Default",
