@@ -6,6 +6,7 @@
 #include "Styling/SlateColor.h"
 
 struct FSlateBrush;
+struct FSlateFontInfo;
 class FSlateStyleSet;
 
 /**

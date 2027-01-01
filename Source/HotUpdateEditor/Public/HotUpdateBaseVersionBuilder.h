@@ -8,6 +8,8 @@
 #include "HotUpdateBaseVersionBuilder.generated.h"
 
 class IAssetRegistry;
+class FJsonObject;
+class FJsonValue;
 
 /**
  * 基础版本构建配置

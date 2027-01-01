@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Async/Async.h"
 #include "Core/HotUpdateTypes.h"
 #include "HotUpdateEditorTypes.generated.h"
 

@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "Adapters/HotUpdateContainerToolAdapter.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
 #include "Core/HotUpdateFileUtils.h"
 #include "HAL/FileManager.h"
 #include "HotUpdateIoStoreBuilder.h"
