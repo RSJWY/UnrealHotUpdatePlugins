@@ -934,7 +934,7 @@ bool FHotUpdateBaseVersionBuilder::SaveResourceHashesInGameThread()
 		return false;
 	}
 
-	// 2. 收集 IoStore 容器文件信息
+	// 2. 收集首包移出的 IoStore 和 Pak 容器
 	FString VersionDir = FHotUpdateVersionManager::GetVersionDir(CurrentConfig.VersionString, CurrentConfig.Platform, CurrentConfig.AndroidTextureFormat);
 	FPaths::NormalizeDirectoryName(VersionDir);
 	IPlatformFile::GetPlatformPhysical().CreateDirectoryTree(*VersionDir);
@@ -944,6 +944,12 @@ bool FHotUpdateBaseVersionBuilder::SaveResourceHashesInGameThread()
 	if (!CollectContainerFiles(HotUpdatePaksDir, VersionDir, EHotUpdateContainerType::Patch, ContainerInfos))
 	{
 		return false;
+	}
+
+	// 首包移出的容器均来自本次构建，校验和写入双清单使用同一份来源信息。
+	for (FHotUpdateContainerInfo& Container : ContainerInfos)
+	{
+		Container.OriginVersion = CurrentConfig.VersionString;
 	}
 
 	if (CurrentConfig.MinimalPackageConfig.bEnableMinimalPackage && ContainerInfos.IsEmpty())
@@ -1253,7 +1259,7 @@ bool FHotUpdateBaseVersionBuilder::BuildManifestJson(
 		ChunkObject->SetStringField(TEXT("containerName"), Container.ContainerName);
 		ChunkObject->SetStringField(TEXT("containerType"),
 			Container.ContainerType == EHotUpdateContainerType::Base ? TEXT("base") : TEXT("patch"));
-		ChunkObject->SetStringField(TEXT("originVersion"), CurrentConfig.VersionString);
+		ChunkObject->SetStringField(TEXT("originVersion"), Container.OriginVersion);
 
 		UHotUpdateFileUtils::WriteContainerFilesToJson(*ChunkObject, Container);
 
