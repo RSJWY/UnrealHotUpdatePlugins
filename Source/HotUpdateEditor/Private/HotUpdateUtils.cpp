@@ -4,7 +4,7 @@
 #include "GeneralProjectSettings.h"
 #include "Core/HotUpdateTypes.h"
 #include "Misc/ConfigCacheIni.h"
-#include "HotUpdatePackageHelper.h"
+#include "Paths/HotUpdateBuildPaths.h"
 #include "Misc/Paths.h"
 #include "Misc/FileHelper.h"
 #include "Dom/JsonObject.h"
@@ -14,73 +14,51 @@
 // 本地化文本命名空间
 #define LOCTEXT_NAMESPACE "HotUpdateUtils"
 
+namespace HotUpdateUtils
+{
+	// 旧反射枚举留在 Editor，边界锁定编号；未知值原样交给 Core 诊断。
+	static EHotUpdateBuildPlatform ToBuildPlatform(EHotUpdatePlatform Platform)
+	{
+		static_assert(static_cast<EHotUpdateBuildPlatform>(EHotUpdatePlatform::Windows) == EHotUpdateBuildPlatform::Windows);
+		static_assert(static_cast<EHotUpdateBuildPlatform>(EHotUpdatePlatform::Android) == EHotUpdateBuildPlatform::Android);
+		static_assert(static_cast<EHotUpdateBuildPlatform>(EHotUpdatePlatform::IOS) == EHotUpdateBuildPlatform::IOS);
+		static_assert(static_cast<EHotUpdateBuildPlatform>(EHotUpdatePlatform::Linux) == EHotUpdateBuildPlatform::Linux);
+		return static_cast<EHotUpdateBuildPlatform>(Platform);
+	}
+
+	static EHotUpdateBuildTextureFormat ToBuildTexture(EHotUpdateAndroidTextureFormat Texture)
+	{
+		static_assert(static_cast<EHotUpdateBuildTextureFormat>(EHotUpdateAndroidTextureFormat::ETC2) == EHotUpdateBuildTextureFormat::ETC2);
+		static_assert(static_cast<EHotUpdateBuildTextureFormat>(EHotUpdateAndroidTextureFormat::ASTC) == EHotUpdateBuildTextureFormat::ASTC);
+		static_assert(static_cast<EHotUpdateBuildTextureFormat>(EHotUpdateAndroidTextureFormat::DXT) == EHotUpdateBuildTextureFormat::DXT);
+		static_assert(static_cast<EHotUpdateBuildTextureFormat>(EHotUpdateAndroidTextureFormat::Multi) == EHotUpdateBuildTextureFormat::Multi);
+		return static_cast<EHotUpdateBuildTextureFormat>(Texture);
+	}
+}
+
 FString HotUpdateUtils::GetPlatformString(EHotUpdatePlatform Platform)
 {
-	switch (Platform)
-	{
-	case EHotUpdatePlatform::Windows:
-		return TEXT("Windows");
-	case EHotUpdatePlatform::Android:
-		return TEXT("Android");
-	case EHotUpdatePlatform::IOS:
-		return TEXT("IOS");
-	case EHotUpdatePlatform::Linux:
-		return TEXT("Linux");
-	default:
-		return TEXT("Windows");
-	}
+	return GetPlatformDirName(Platform);
 }
 
 FString HotUpdateUtils::GetPlatformDirectoryName(EHotUpdatePlatform Platform)
 {
-	switch (Platform)
-	{
-	case EHotUpdatePlatform::Windows:
-		return TEXT("Win64");
-	case EHotUpdatePlatform::Android:
-		return TEXT("Android");
-	case EHotUpdatePlatform::IOS:
-		return TEXT("IOS");
-	case EHotUpdatePlatform::Linux:
-		// UAT -targetplatform / UBT 平台名
-		return TEXT("Linux");
-	default:
-		return TEXT("Win64");
-	}
+	return FHotUpdateBuildPaths::GetUATPlatformName(ToBuildPlatform(Platform));
 }
 
 FString HotUpdateUtils::GetPlatformDirName(EHotUpdatePlatform Platform, EHotUpdateAndroidTextureFormat AndroidTextureFormat)
 {
-	FString PlatformDir = GetPlatformString(Platform);
-
-	// Android 平台带纹理格式时，目录名为 Android_ASTC / Android_ETC2 / Android_DXT
-	if (Platform == EHotUpdatePlatform::Android && AndroidTextureFormat != EHotUpdateAndroidTextureFormat::Multi)
-	{
-		FString TextureFormat;
-		switch (AndroidTextureFormat)
-		{
-		case EHotUpdateAndroidTextureFormat::ETC2: TextureFormat = TEXT("ETC2"); break;
-		case EHotUpdateAndroidTextureFormat::ASTC: TextureFormat = TEXT("ASTC"); break;
-		case EHotUpdateAndroidTextureFormat::DXT:  TextureFormat = TEXT("DXT");  break;
-		default: break;
-		}
-		if (!TextureFormat.IsEmpty())
-		{
-			PlatformDir = FString::Printf(TEXT("Android_%s"), *TextureFormat);
-		}
-	}
-
-	return PlatformDir;
+	return FHotUpdateBuildPaths::GetPlatformDirName(ToBuildPlatform(Platform), ToBuildTexture(AndroidTextureFormat));
 }
 
 FString HotUpdateUtils::GetCookedPlatformDir(EHotUpdatePlatform Platform)
 {
-	return FHotUpdatePackageHelper::GetCookedPlatformDir(Platform);
+	return GetCookedPlatformDir(Platform, EHotUpdateAndroidTextureFormat::Multi);
 }
 
 FString HotUpdateUtils::GetCookedPlatformDir(EHotUpdatePlatform Platform, EHotUpdateAndroidTextureFormat AndroidTextureFormat)
 {
-	return FHotUpdatePackageHelper::GetCookedPlatformDir(Platform, AndroidTextureFormat);
+	return FHotUpdateBuildPaths().GetCookedPlatformDir(ToBuildPlatform(Platform), ToBuildTexture(AndroidTextureFormat));
 }
 
 FString HotUpdateUtils::ExtractVersionFromManifest(const FString& ManifestPath)
@@ -294,106 +272,58 @@ FString HotUpdateUtils::FormatFileSize(int64 Size)
 
 FString HotUpdateUtils::GetBuildRootDir()
 {
-	return FPaths::ProjectSavedDir() / TEXT("HotUpdateBuild");
+	return FHotUpdateBuildPaths().GetBuildRootDir();
 }
 
 FString HotUpdateUtils::GetBaseBuildRootDir()
 {
-	return GetBuildRootDir() / TEXT("Base");
+	return FHotUpdateBuildPaths().GetBaseBuildRootDir();
 }
 
 FString HotUpdateUtils::GetVersionsRootDir()
 {
-	return GetBuildRootDir() / TEXT("Versions");
+	return FHotUpdateBuildPaths().GetVersionsRootDir();
 }
 
 FString HotUpdateUtils::GetCustomPackagesRootDir()
 {
-	return GetBuildRootDir() / TEXT("CustomPackages");
+	return FHotUpdateBuildPaths().GetCustomPackagesRootDir();
 }
 
 FString HotUpdateUtils::GetIoStoreCookRootDir()
 {
-	return GetBuildRootDir() / TEXT("IoStoreCook");
+	return FHotUpdateBuildPaths().GetIoStoreCookRootDir();
 }
 
 FString HotUpdateUtils::GetIoStoreTempRootDir()
 {
-	return GetBuildRootDir() / TEXT("Temp") / TEXT("IoStore");
+	return FHotUpdateBuildPaths().GetIoStoreTempRootDir();
 }
 
 FString HotUpdateUtils::GetLegacyVersionRootDir()
 {
-	return FPaths::ProjectSavedDir() / TEXT("HotUpdateVersions");
+	return FHotUpdateBuildPaths().GetLegacyVersionRootDir();
 }
 
 FString HotUpdateUtils::GetLegacyBaseBuildRootDir()
 {
-	return FPaths::ProjectSavedDir() / TEXT("BaseVersionBuilds");
+	return FHotUpdateBuildPaths().GetLegacyBaseBuildRootDir();
 }
 
 FString HotUpdateUtils::GetLegacyCustomPackagesRootDir()
 {
-	return FPaths::ProjectSavedDir() / TEXT("HotUpdateCustomPackages");
+	return FHotUpdateBuildPaths().GetLegacyCustomPackagesRootDir();
 }
 
 FString HotUpdateUtils::FindBaseFileManifest(const FString& VersionString, EHotUpdatePlatform Platform,
 	EHotUpdateAndroidTextureFormat AndroidTextureFormat)
 {
-	const FString PlatformDir = GetPlatformDirName(Platform, AndroidTextureFormat);
-	const TArray<FString> CandidateDirs =
-	{
-		GetVersionsRootDir() / VersionString / PlatformDir,
-		GetLegacyVersionRootDir() / VersionString / PlatformDir,
-		GetBaseBuildRootDir() / VersionString / PlatformDir,
-		GetLegacyBaseBuildRootDir() / VersionString / PlatformDir,
-	};
-
-	for (const FString& Dir : CandidateDirs)
-	{
-		const FString Candidate = Dir / TEXT("filemanifest.json");
-		if (FPaths::FileExists(Candidate))
-		{
-			return Candidate;
-		}
-	}
-	return FString();
+	return FHotUpdateBuildPaths().FindBaseFileManifest(VersionString, ToBuildPlatform(Platform), ToBuildTexture(AndroidTextureFormat));
 }
 
 FString HotUpdateUtils::RemapLegacyBuildPath(const FString& Path)
 {
-	if (Path.IsEmpty())
-	{
-		return Path;
-	}
-
-	FString NormalizedPath = Path;
-	FPaths::NormalizeDirectoryName(NormalizedPath);
-	NormalizedPath.ReplaceCharInline('\\', '/');
-
-	const TPair<FString, FString> RootMappings[] =
-	{
-		{ GetLegacyVersionRootDir(), GetVersionsRootDir() },
-		{ GetLegacyBaseBuildRootDir(), GetBaseBuildRootDir() },
-		{ GetLegacyCustomPackagesRootDir(), GetCustomPackagesRootDir() },
-	};
-
-	for (const TPair<FString, FString>& Mapping : RootMappings)
-	{
-		FString OldPrefix = Mapping.Key;
-		FPaths::NormalizeDirectoryName(OldPrefix);
-		OldPrefix.ReplaceCharInline('\\', '/');
-		OldPrefix.AppendChar('/');
-
-		if (NormalizedPath.StartsWith(OldPrefix, ESearchCase::IgnoreCase))
-		{
-			FString NewPrefix = Mapping.Value;
-			FPaths::NormalizeDirectoryName(NewPrefix);
-			NewPrefix.ReplaceCharInline('\\', '/');
-			return NewPrefix / NormalizedPath.Mid(OldPrefix.Len());
-		}
-	}
-	return Path;
+	return FHotUpdateBuildPaths().RemapLegacyBuildPath(Path);
 }
 
 #undef LOCTEXT_NAMESPACE
