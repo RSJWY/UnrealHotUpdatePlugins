@@ -1,8 +1,10 @@
 // Copyright czm. All Rights Reserved.
 
 #include "Planning/PatchPlan.h"
+#include "Algo/AnyOf.h"
 #include "Algo/Unique.h"
 #include "Assets/SourcePaths.h"
+#include "Cooker/HotUpdateCookExtensions.h"
 #include "Core/HotUpdateIntegrity.h"
 #include "Core/HotUpdateTypes.h"
 #include "Planning/PatchPlanDigest.h"
@@ -330,7 +332,7 @@ namespace HotUpdatePlanning
 			{
 				for (const FString& Suffix : *Sidecars)
 				{
-					if (Suffix == TEXT(".uexp") || Suffix == TEXT(".ubulk") || Suffix == TEXT(".uptnl") || Suffix == TEXT(".m.ubulk"))
+					if (Algo::AnyOf(HotUpdateCook::SidecarExtensions, [&](const TCHAR* Ext) { return Suffix == Ext; }))
 					{
 						Plan.RequiredCookOutputs.Add(Key + Suffix.ToLower());
 					}

@@ -5,7 +5,7 @@
 #include "HotUpdateUtils.h"
 #include "HotUpdateAssetFilter.h"
 #include "Core/HotUpdateFileUtils.h"
-#include "Misc/MonitoredProcess.h"
+#include "Cooker/HotUpdateCooker.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Misc/App.h"
@@ -17,177 +17,85 @@
 
 // ==================== 编译和 Cook 函数 ====================
 
+namespace HotUpdateLegacyCook
+{
+	static EHotUpdateBuildContainerMode Format(bool bUseIoStore)
+	{
+		return bUseIoStore ? EHotUpdateBuildContainerMode::IoStore : EHotUpdateBuildContainerMode::Pak;
+	}
+
+	static bool Report(const FHotUpdateCookResult& Result)
+	{
+		if (!Result.Tool.Log.IsEmpty())
+		{
+			UE_LOG(LogHotUpdateEditor, Display, TEXT("%s"), *Result.Tool.Log);
+		}
+		for (const auto& Diagnostic : Result.Diagnostics)
+		{
+			UE_LOG(LogHotUpdateEditor, Error, TEXT("Cook [%s] %s: %s %s"), *Diagnostic.Code.ToString(),
+				*Diagnostic.ResourceKey, *Diagnostic.Message, *Diagnostic.Remedy);
+		}
+		return Result.bSuccess;
+	}
+
+	static bool Cook(EHotUpdatePlatform Platform, bool bUseIoStore, EHotUpdatePatchCookMode Mode,
+		const TArray<FString>& Packages)
+	{
+		const auto Env = FHotUpdateCookEnvironment::Current();
+		FHotUpdateCookRequest Request;
+		Request.Platform = static_cast<EHotUpdateBuildPlatform>(Platform);
+		Request.Format = Format(bUseIoStore);
+		Request.Mode = Mode;
+		if (Mode == EHotUpdatePatchCookMode::Full && Packages.IsEmpty())
+		{
+			return Report(FHotUpdateCooker::CookAll(Env, Request.Platform, Request.Format));
+		}
+		// 旧 Builder 在游戏线程完成依赖收集；这里只转换挂载路径、检查磁盘文件，不再查资产注册表。
+		for (const FString& Name : Packages)
+		{
+			auto& Entry = Request.Packages.AddDefaulted_GetRef();
+			Entry.Key = Name;
+			FString Path;
+			if (FPackageName::TryConvertLongPackageNameToFilename(Name, Path))
+			{
+				Path = FPaths::ConvertRelativePathToFull(Path);
+				const FString Map = Path + FPackageName::GetMapPackageExtension();
+				const FString Asset = Path + FPackageName::GetAssetPackageExtension();
+				const bool bMap = FPaths::FileExists(Map);
+				if (bMap != FPaths::FileExists(Asset)) Entry.LocalSourcePath = bMap ? Map : Asset;
+			}
+		}
+		return Report(FHotUpdateCooker::Cook(Env, Request));
+	}
+}
+
 bool FHotUpdatePackageHelper::CompileProject(EHotUpdatePlatform Platform)
 {
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("开始编译项目..."));
-
-	FString EngineDir = FPaths::EngineDir();
-	const FString UBTPath = FPaths::ConvertRelativePathToFull(
-		FPaths::Combine(EngineDir, TEXT("Binaries/DotNET/UnrealBuildTool/UnrealBuildTool.dll")));
-
-	const FString ProjectPath = FPaths::ConvertRelativePathToFull(FPaths::GetProjectFilePath());
-	const FString PlatformName = HotUpdateUtils::GetPlatformDirectoryName(Platform);
-	const FString BuildConfig = TEXT("Development");
-
-	const FString Params = FString::Printf(
-		TEXT("\"%s\" GameUpdate %s %s -project=\"%s\""),
-		*UBTPath, *PlatformName, *BuildConfig, *ProjectPath);
-
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("执行编译: dotnet %s"), *Params);
-
-#if PLATFORM_WINDOWS
-	const FString CommandLine = FString::Printf(TEXT("/c dotnet %s"), *Params);
-
-	FMonitoredProcess Process(TEXT("cmd.exe"), CommandLine, true);
-#else
-	// Linux/Mac 主机没有 cmd.exe，直接调用 dotnet
-	FMonitoredProcess Process(TEXT("dotnet"), Params, true);
-#endif
-
-	Process.OnOutput().BindLambda([](const FString& Output)
-	{
-		UE_LOG(LogHotUpdateEditor, Log, TEXT("%s"), *Output);
-	});
-
-	if (!Process.Launch())
-	{
-		UE_LOG(LogHotUpdateEditor, Error, TEXT("无法启动编译进程"));
-		return false;
-	}
-
-	while (Process.Update())
-	{
-		FPlatformProcess::Sleep(0.1f);
-	}
-
-	int32 ReturnCode = Process.GetReturnCode();
-
-	if (ReturnCode != 0)
-	{
-		UE_LOG(LogHotUpdateEditor, Error, TEXT("编译失败，返回码: %d"), ReturnCode);
-		return false;
-	}
-
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("编译完成"));
-	return true;
+	const auto Result = FHotUpdateCooker::CompileProject(FHotUpdateCookEnvironment::Current(),
+		static_cast<EHotUpdateBuildPlatform>(Platform));
+	UE_LOG(LogHotUpdateEditor, Display, TEXT("%s"), *Result.Log);
+	return Result.Succeeded();
 }
 
 bool FHotUpdatePackageHelper::CookAssets(EHotUpdatePlatform Platform)
 {
-	return CookAssets(Platform, TArray<FString>());
+	return CookAllAssets(Platform, false);
+}
+
+bool FHotUpdatePackageHelper::CookAllAssets(EHotUpdatePlatform Platform, bool bUseIoStore, const TArray<FString>& ExpectedPackages)
+{
+	return HotUpdateLegacyCook::Cook(Platform, bUseIoStore, EHotUpdatePatchCookMode::Full, ExpectedPackages);
 }
 
 FString FHotUpdatePackageHelper::GetPatchCookedPlatformDir(EHotUpdatePlatform Platform, bool bUseIoStore)
 {
-	return bUseIoStore
-		? HotUpdateUtils::GetIoStoreCookRootDir() / GetPlatformDirName(Platform, EHotUpdateAndroidTextureFormat::Multi)
-		: GetCookedPlatformDir(Platform);
+	return FHotUpdateCooker::GetPatchCookedPlatformDir(FHotUpdateBuildPaths(), static_cast<EHotUpdateBuildPlatform>(Platform),
+		EHotUpdateBuildTextureFormat::Multi, HotUpdateLegacyCook::Format(bUseIoStore));
 }
 
 bool FHotUpdatePackageHelper::CookAssets(EHotUpdatePlatform Platform, const TArray<FString>& AssetsToCook, bool bUseIoStore)
 {
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("开始 Cook 资源..."));
-
-	FString EngineDir = FPaths::EngineDir();
-#if PLATFORM_WINDOWS
-	FString ExePath = FPaths::ConvertRelativePathToFull(EngineDir / TEXT("Binaries/Win64/UnrealEditor-Cmd.exe"));
-#elif PLATFORM_MAC
-	FString ExePath = FPaths::ConvertRelativePathToFull(EngineDir / TEXT("Binaries/Mac/UnrealEditor-Cmd"));
-#elif PLATFORM_LINUX
-	// Linux 主机没有 UnrealEditor-Cmd（UAT 同样会去掉 -Cmd 后缀），直接使用 UnrealEditor
-	FString ExePath = FPaths::ConvertRelativePathToFull(EngineDir / TEXT("Binaries/Linux/UnrealEditor"));
-	if (!FPaths::FileExists(ExePath))
-	{
-		ExePath = FPaths::ConvertRelativePathToFull(EngineDir / TEXT("Binaries/Linux/UnrealEditor-Cmd"));
-	}
-#else
-	FString ExePath = FPaths::ConvertRelativePathToFull(EngineDir / TEXT("Binaries/Win64/UnrealEditor-Cmd.exe"));
-#endif
-	const FString ProjectPath = FPaths::ConvertRelativePathToFull(FPaths::GetProjectFilePath());
-	const FString CookPlatform = HotUpdateUtils::GetPlatformString(Platform);
-
-	FString Params;
-	if (AssetsToCook.Num() > 0)
-	{
-		FString PackageList;
-		for (int32 i = 0; i < AssetsToCook.Num(); i++)
-		{
-			if (i > 0) PackageList += TEXT("+");
-			PackageList += AssetsToCook[i];
-		}
-
-		Params = FString::Printf(TEXT("\"%s\" -run=cook -targetplatform=%s -PACKAGE=%s -cooksinglepackage -NullRHI -unattended -NoSound"),
-			*ProjectPath, *CookPlatform, *PackageList);
-
-		UE_LOG(LogHotUpdateEditor, Display, TEXT("增量 Cook: 只 Cook %d 个资源（含硬引用）: %s"), AssetsToCook.Num(), *PackageList);
-	}
-	else
-	{
-		Params = FString::Printf(TEXT("\"%s\" -run=cook -targetplatform=%s -NullRHI -unattended -NoSound"),
-			*ProjectPath, *CookPlatform);
-
-		UE_LOG(LogHotUpdateEditor, Display, TEXT("全量 Cook"));
-	}
-
-	if (bUseIoStore)
-	{
-		const FString OutputDir = FPaths::ConvertRelativePathToFull(GetPatchCookedPlatformDir(Platform, true));
-		// 变更的材质随资源携带着色器，运行时可以沿用首包的共享 Shader Library。
-		Params += FString::Printf(TEXT(" -OutputDir=\"%s\""
-			" -ini:Game:[/Script/UnrealEd.ProjectPackagingSettings]:bUseIoStore=True"
-			" -ini:Game:[/Script/UnrealEd.ProjectPackagingSettings]:bUseZenStore=False"
-			" -ini:Game:[/Script/UnrealEd.ProjectPackagingSettings]:bShareMaterialShaderCode=False"), *OutputDir);
-	}
-	UE_LOG(LogHotUpdateEditor, Display, TEXT("执行 Cook 命令: %s %s"), *ExePath, *Params);
-
-	FMonitoredProcess Process(ExePath, Params, true);
-
-	Process.OnOutput().BindLambda([](const FString& Output)
-	{
-		UE_LOG(LogHotUpdateEditor, Log, TEXT("%s"), *Output);
-	});
-
-	if (!Process.Launch())
-	{
-		UE_LOG(LogHotUpdateEditor, Error, TEXT("无法启动 Cook 进程"));
-		return false;
-	}
-
-	while (Process.Update())
-	{
-		FPlatformProcess::Sleep(0.1f);
-	}
-
-	int32 ReturnCode = Process.GetReturnCode();
-
-	if (ReturnCode != 0)
-	{
-		bool bIsIncremental = AssetsToCook.Num() > 0;
-		if (bIsIncremental && !bUseIoStore && ReturnCode == 1)
-		{
-			UE_LOG(LogHotUpdateEditor, Warning, TEXT("增量 Cook 返回警告码 1，检查 Cook 输出..."));
-			FString CookedPlatformDir = HotUpdateUtils::GetCookedPlatformDir(Platform);
-			int32 FoundCount = 0;
-			for (const FString& AssetPath : AssetsToCook)
-			{
-				FString DiskPath = GetCookedAssetPath(AssetPath, CookedPlatformDir);
-				if (!DiskPath.IsEmpty() && FPaths::FileExists(*DiskPath))
-				{
-					FoundCount++;
-				}
-			}
-			if (FoundCount > 0)
-			{
-				UE_LOG(LogHotUpdateEditor, Log, TEXT("增量 Cook: %d/%d 个目标文件已生成，视为成功"), FoundCount, AssetsToCook.Num());
-				return true;
-			}
-		}
-		UE_LOG(LogHotUpdateEditor, Error, TEXT("Cook 失败，返回码: %d"), ReturnCode);
-		return false;
-	}
-
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("Cook 完成"));
-	return true;
+	return HotUpdateLegacyCook::Cook(Platform, bUseIoStore, EHotUpdatePatchCookMode::Incremental, AssetsToCook);
 }
 
 TArray<FString> FHotUpdatePackageHelper::CollectDependenciesAndFilterEngine(const TArray<FString>& AssetsToCook)
@@ -564,35 +472,6 @@ FString FHotUpdatePackageHelper::VirtualPathToDiskPath(const FString& VirtualPat
 
 // ==================== 平台目录函数实现 ====================
 
-FString FHotUpdatePackageHelper::GetPlatformDirName(const EHotUpdatePlatform Platform, const EHotUpdateAndroidTextureFormat TextureFormat)
-{
-	switch (Platform)
-	{
-	case EHotUpdatePlatform::Windows:
-		return TEXT("Windows");
-	case EHotUpdatePlatform::Android:
-		{
-			if (TextureFormat != EHotUpdateAndroidTextureFormat::Multi)
-			{
-				switch (TextureFormat)
-				{
-				case EHotUpdateAndroidTextureFormat::ETC2: return TEXT("Android_ETC2");
-				case EHotUpdateAndroidTextureFormat::ASTC: return TEXT("Android_ASTC");
-				case EHotUpdateAndroidTextureFormat::DXT:  return TEXT("Android_DXT");
-				default: break;
-				}
-			}
-			return TEXT("Android");
-		}
-	case EHotUpdatePlatform::IOS:
-		return TEXT("IOS");
-	case EHotUpdatePlatform::Linux:
-		return TEXT("Linux");
-	default:
-		return TEXT("Windows");
-	}
-}
-
 FString FHotUpdatePackageHelper::GetCookedPlatformDir(const EHotUpdatePlatform Platform)
 {
 	return GetCookedPlatformDir(Platform, EHotUpdateAndroidTextureFormat::Multi);
@@ -600,5 +479,5 @@ FString FHotUpdatePackageHelper::GetCookedPlatformDir(const EHotUpdatePlatform P
 
 FString FHotUpdatePackageHelper::GetCookedPlatformDir(const EHotUpdatePlatform Platform, const EHotUpdateAndroidTextureFormat AndroidTextureFormat)
 {
-	return FPaths::ProjectSavedDir() / TEXT("Cooked") / GetPlatformDirName(Platform, AndroidTextureFormat);
+	return HotUpdateUtils::GetCookedPlatformDir(Platform, AndroidTextureFormat);
 }

@@ -24,7 +24,10 @@ public:
 	/** 全量 Cook */
 	static bool CookAssets(EHotUpdatePlatform Platform);
 
-	/** 增量 Cook 指定资源（不含依赖收集） */
+	/** 显式全量 Cook。已有目标列表时逐件验证，不作为增量参数。 */
+	static bool CookAllAssets(EHotUpdatePlatform Platform, bool bUseIoStore, const TArray<FString>& ExpectedPackages = {});
+
+	/** 增量 Cook 指定资源（不含依赖收集）；空列表是错误，不会启动全量 Cook。 */
 	static bool CookAssets(EHotUpdatePlatform Platform, const TArray<FString>& AssetsToCook, bool bUseIoStore = false);
 
 	/** 补丁 Cook 输出目录。IoStore 补丁单独保存带内联材质着色器的 Cook 产物。 */
@@ -125,9 +128,5 @@ public:
 	 * @return Cooked 平台目录的完整路径
 	 */
 	static FString GetCookedPlatformDir(EHotUpdatePlatform Platform, EHotUpdateAndroidTextureFormat AndroidTextureFormat);
-
-private:
-	/** 获取平台目录名（含 Android 纹理格式后缀） */
-	static FString GetPlatformDirName(EHotUpdatePlatform Platform, EHotUpdateAndroidTextureFormat TextureFormat);
 
 };

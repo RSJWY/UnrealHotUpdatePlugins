@@ -570,7 +570,7 @@ bool FHotUpdatePatchPackageBuilder::PrepareBuild(FPatchBuildContext& Ctx)
 		{
 			UpdateProgress(TEXT("Cook 资源"), TEXT(""), 0, 0);
 			if (StopIfCancelled()) return false;
-			if (!FHotUpdatePackageHelper::CookAssets(CurrentConfig.Platform, {}, CurrentConfig.IoStoreConfig.bUseIoStore))
+			if (!FHotUpdatePackageHelper::CookAllAssets(CurrentConfig.Platform, CurrentConfig.IoStoreConfig.bUseIoStore))
 			{
 				CurrentResult = MakeErrorResult(TEXT("Cook 资源失败"));
 				return false;

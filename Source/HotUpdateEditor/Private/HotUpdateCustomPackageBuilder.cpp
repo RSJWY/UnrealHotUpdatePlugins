@@ -74,8 +74,10 @@ FHotUpdateCustomPackageResult FHotUpdateCustomPackageBuilder::ExecuteBuild(const
 	if (AssetPathsToCook.Num() > 0)
 	{
 		UpdateProgress(Config.bIncrementalCook ? TEXT("增量 Cook 资源") : TEXT("全量 Cook 资源"), TEXT(""), 0, AssetPathsToCook.Num());
-		if (!FHotUpdatePackageHelper::CookAssets(Config.Platform,
-			Config.bIncrementalCook ? AssetPathsToCook : TArray<FString>(), Config.IoStoreConfig.bUseIoStore))
+		const bool bCooked = Config.bIncrementalCook
+			? FHotUpdatePackageHelper::CookAssets(Config.Platform, AssetPathsToCook, Config.IoStoreConfig.bUseIoStore)
+			: FHotUpdatePackageHelper::CookAllAssets(Config.Platform, Config.IoStoreConfig.bUseIoStore, AssetPathsToCook);
+		if (!bCooked)
 		{
 			Result.bSuccess = false;
 			Result.ErrorMessage = TEXT("Cook 资源失败");

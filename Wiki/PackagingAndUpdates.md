@@ -21,6 +21,7 @@
 | `Versions/<版本>/<平台>/` | 补丁产物（`manifest.json`、`Paks/`）与各版本基线 `filemanifest.json` |
 | `CustomPackages/<版本>/<平台>/` | 自定义资源包产物 |
 | `IoStoreCook/<平台>/` | IoStore 补丁的 Cook 产物缓存，供「跳过 Cook」复用 |
+| `CookCache/<平台>/` | 新构建路径的本机 Cook 校验记录（`Pak.json` 或 `IoStore.json`），不用发布 |
 | `Temp/IoStore/` | 打包容器的临时工作目录，构建结束自动清理 |
 
 版本注册表保存在 `Saved/HotUpdateBuild/VersionRegistry.json`。旧版默认目录 `Saved/BaseVersionBuilds/`、`Saved/HotUpdateVersions/` 在查找基线和加载注册表时会自动回退与迁移：旧目录未手动搬走前仍可正常打补丁，搬到新位置后注册表中的路径会自动更新。
@@ -63,6 +64,10 @@
 | 只有 JSON、TXT 等非资产文件 | `Patch_<版本>_P.pak`，两种首包都能读取。 |
 
 IoStore 首包需要随游戏发布 UAT 生成的 `global.utoc` 和 `global.ucas`。IoStore 补丁沿用首包的全局容器。工具将补丁 Cook 产物保存在 `Saved/HotUpdateBuild/IoStoreCook/<平台>/`，跳过 Cook 时会从那里取文件。首次用此格式构建补丁时至少要执行一次 Cook。
+
+**Cook 失败与跳过 Cook**　补丁、自定义包的 Cook 返回非零时，哪怕目录里已经有旧文件也会失败。请先检查 Cook 日志中的首个错误，修正后重新执行，不要靠勾选「跳过 Cook」绕过错误。全量、增量是两种明确选择，空增量列表不会触发全量。
+
+在显式选择的新构建路径中，传统 Pak 使用 `Saved/Cooked/<平台>/`，IoStore 使用上面的独立目录。`Skip` 不运行 Cook，而是核对本机记录、平台和纹理格式、引擎、有效设置、源文件与依赖、全部目标和伴随文件。IoStore 含 UE 包时还要核对 `<项目名>/Metadata/` 下的 `packagestore.manifest` 和 `scriptobjects.bin`。只有非资产的补丁不需要这些文件，也不需要 Cook。旧目录没有可核实记录、切换格式、源或依赖发生变化、文件损坏时，请取消「跳过 Cook」，按当前目标重新执行增量或全量 Cook；无需先删除已有缓存。默认面板和命令行尚未切换到新路径，不会根据旧目录自动补签记录。
 
 `manifest.json` 的 `containers` 记录每个容器所需文件的相对路径、大小和哈希。最小首包如果生成了额外的 `.ucas` 分区或 Pak 签名文件，也需随对应容器发布。服务器保留目标清单引用的全部来源版本文件。
 

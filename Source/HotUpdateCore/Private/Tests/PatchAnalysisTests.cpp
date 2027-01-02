@@ -197,15 +197,17 @@ bool FHotUpdatePatchAnalysisModes::RunTest(const FString& Parameters)
 {
 	using namespace HotUpdatePatchAnalysisTests;
 	auto In = Sample();
-	In.Evidence.RequiredSidecars.Add(Hero, { TEXT(".uexp"), TEXT(".ubulk") });
+	In.Evidence.RequiredSidecars.Add(Hero,
+		{ TEXT(".uexp"), TEXT(".ubulk"), TEXT(".m.ubulk"), TEXT(".ubulk2"), TEXT(".uptnl") });
 	In.Current.Entries[0].SourceHash = TEXT("m2");
 	RebuildGraph(In);
 	In.Request.CookMode = EHotUpdateCookMode::Full;
 	const auto Full = Analyze(In);
 	TestTrue(TEXT("Explicit Full mode and complete required outputs"), Full.Status == EStatus::Ready
 		&& Full.CookMode == ECook::Full && Full.bCompile && Full.PackagesToCook.IsEmpty()
-		&& Full.RequiredCookOutputs == TArray<FString>({ Body + TEXT(".uasset"), Hero + TEXT(".uasset"),
-			Hero + TEXT(".ubulk"), Hero + TEXT(".uexp"), Icon + TEXT(".uasset"), Map + TEXT(".umap"),
+		&& Full.RequiredCookOutputs == TArray<FString>({ Body + TEXT(".uasset"), Hero + TEXT(".m.ubulk"),
+			Hero + TEXT(".uasset"), Hero + TEXT(".ubulk"), Hero + TEXT(".ubulk2"), Hero + TEXT(".uexp"),
+			Hero + TEXT(".uptnl"), Icon + TEXT(".uasset"), Map + TEXT(".umap"),
 			TEXT("packagestore.manifest"), TEXT("scriptobjects.bin") }));
 	In.Request.CookMode = EHotUpdateCookMode::Skip;
 	const auto Skip = Analyze(In);
