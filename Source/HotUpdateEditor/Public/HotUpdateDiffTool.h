@@ -5,15 +5,7 @@
 #include "CoreMinimal.h"
 #include "HotUpdateEditorTypes.h"
 
-/**
- * 资源差异比较工具
- * 用于比较两个版本间的资源差异
- *
- * 注意：CompareManifests 与 FHotUpdatePatchPackageBuilder::ComputeDiff 有相似的差异比较核心逻辑，
- * 但两者输入数据格式不同：
- * - CompareManifests：解析 manifest.json 文件，使用 FHotUpdateManifestEntry 结构
- * - ComputeDiff：直接接收 Hash/Size 映射，用于打包流程
- */
+/** 只读版本比较。与旧 Builder 共用 Core 的集合比较，四类展示不代表可以发布。 */
 class HOTUPDATEEDITOR_API FHotUpdateDiffTool
 {
 public:
@@ -39,13 +31,4 @@ public:
 	 * @return 找到的 manifest 文件路径，找不到返回空字符串
 	 */
 	static FString FindFileManifestPath(const FString& VersionDirectory);
-
-private:
-	/**
-	 * 解析Manifest文件
-	 */
-	static bool ParseManifestFile(
-		const FString& ManifestPath,
-		TMap<FString, FHotUpdateManifestEntry>& OutEntries,
-		FString& OutVersion);
 };

@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "HotUpdateUtils.h"
+#include "HotUpdateDiffToolProjection.h"
 #include "GeneralProjectSettings.h"
 #include "Core/HotUpdateTypes.h"
 #include "Misc/ConfigCacheIni.h"
@@ -110,63 +111,58 @@ void HotUpdateUtils::CalculateAssetDiff(
 	TArray<FString>& OutChangedAssets,
 	FHotUpdateDiffReport& OutReport)
 {
-	// 收集所有路径
-	TSet<FString> AllPaths;
-	for (const auto& Pair : BaseHashes) AllPaths.Add(Pair.Key);
-	for (const FString& Path : CurrentPaths) AllPaths.Add(Path);
-
-	for (const FString& Path : AllPaths)
+	// 旧 Builder 的枚举范围和追加次序独立于哈希表；不能把未选择的额外哈希当作新增。
+	TMap<FString, FHotUpdateAssetDiff*> Order;
+	for (const auto& Pair : BaseHashes) Order.Add(Pair.Key, nullptr);
+	for (const FString& Path : CurrentPaths) Order.Add(Path, nullptr);
+	const auto Snapshot = [&Order](const auto& Hashes, const auto& Sizes)
 	{
-		const bool bInBase = BaseHashes.Contains(Path);
-		const bool bInCurrent = CurrentHashes.Contains(Path);
-
-		FHotUpdateAssetDiff Diff;
-		Diff.AssetPath = Path;
-
-		if (!bInBase && bInCurrent)
+		FHotUpdateSourceSnapshot Result;
+		Result.Entries.Reserve(Hashes.Num());
+		for (const auto& Pair : Order)
 		{
-			// 新增资源
-			Diff.ChangeType = EHotUpdateFileChangeType::Added;
-			Diff.NewHash = CurrentHashes[Path];
-			Diff.NewSize = CurrentSizes.Contains(Path) ? CurrentSizes[Path] : 0;
+			if (const FString* Hash = Hashes.Find(Pair.Key))
+			{
+				auto& Entry = Result.Entries.AddDefaulted_GetRef();
+				Entry.Key = Pair.Key;
+				Entry.SourceHash = *Hash;
+				Entry.SourceBytes = Sizes.FindRef(Pair.Key);
+			}
+		}
+		Result.Status = Result.Entries.IsEmpty() ? EHotUpdateInputStatus::Empty : EHotUpdateInputStatus::Ready;
+		return Result;
+	};
+	FHotUpdateDiffOptions Options;
+	Options.bHistoryOnly = true;
+	auto Report = HotUpdateDiffTool::Project(HotUpdateDiff::CompareSnapshots(
+		Snapshot(BaseHashes, BaseSizes), Snapshot(CurrentHashes, CurrentSizes), Options));
+	for (auto* Group : { &Report.AddedAssets, &Report.ModifiedAssets, &Report.DeletedAssets, &Report.UnchangedAssets })
+	{
+		for (auto& Row : *Group) Order.FindChecked(Row.AssetPath) = &Row;
+	}
+	for (const auto& Pair : Order)
+	{
+		if (!Pair.Value) continue;
+		auto& Diff = *Pair.Value;
+		switch (Diff.ChangeType)
+		{
+		case EHotUpdateFileChangeType::Added:
 			Diff.ChangeDescription = FString::Printf(TEXT("新增资源 (%lld bytes)"), Diff.NewSize);
-			OutReport.AddedAssets.Add(Diff);
-			OutChangedAssets.Add(Path);
-		}
-		else if (bInBase && !bInCurrent)
-		{
-			// 删除资源
-			Diff.ChangeType = EHotUpdateFileChangeType::Deleted;
-			Diff.OldHash = BaseHashes[Path];
-			Diff.OldSize = BaseSizes.Contains(Path) ? BaseSizes[Path] : 0;
+			OutChangedAssets.Add(Pair.Key);
+			OutReport.AddedAssets.Add(MoveTemp(Diff));
+			break;
+		case EHotUpdateFileChangeType::Modified:
+			Diff.ChangeDescription = FString::Printf(TEXT("修改资源 (大小变化: %lld bytes)"), Diff.GetSizeDifference());
+			OutChangedAssets.Add(Pair.Key);
+			OutReport.ModifiedAssets.Add(MoveTemp(Diff));
+			break;
+		case EHotUpdateFileChangeType::Deleted:
 			Diff.ChangeDescription = FString::Printf(TEXT("删除资源 (%lld bytes)"), Diff.OldSize);
-			OutReport.DeletedAssets.Add(Diff);
-		}
-		else if (bInBase && bInCurrent)
-		{
-			if (BaseHashes[Path] != CurrentHashes[Path])
-			{
-				// 修改资源
-				Diff.ChangeType = EHotUpdateFileChangeType::Modified;
-				Diff.OldHash = BaseHashes[Path];
-				Diff.NewHash = CurrentHashes[Path];
-				Diff.OldSize = BaseSizes.Contains(Path) ? BaseSizes[Path] : 0;
-				Diff.NewSize = CurrentSizes.Contains(Path) ? CurrentSizes[Path] : 0;
-				int64 SizeDiff = Diff.NewSize - Diff.OldSize;
-				Diff.ChangeDescription = FString::Printf(TEXT("修改资源 (大小变化: %lld bytes)"), SizeDiff);
-				OutReport.ModifiedAssets.Add(Diff);
-				OutChangedAssets.Add(Path);
-			}
-			else
-			{
-				// 未变更
-				Diff.ChangeType = EHotUpdateFileChangeType::Unchanged;
-				Diff.OldHash = BaseHashes[Path];
-				Diff.NewHash = CurrentHashes[Path];
-				Diff.OldSize = BaseSizes.Contains(Path) ? BaseSizes[Path] : 0;
-				Diff.NewSize = CurrentSizes.Contains(Path) ? CurrentSizes[Path] : 0;
-				OutReport.UnchangedAssets.Add(Diff);
-			}
+			OutReport.DeletedAssets.Add(MoveTemp(Diff));
+			break;
+		case EHotUpdateFileChangeType::Unchanged:
+			OutReport.UnchangedAssets.Add(MoveTemp(Diff));
+			break;
 		}
 	}
 }

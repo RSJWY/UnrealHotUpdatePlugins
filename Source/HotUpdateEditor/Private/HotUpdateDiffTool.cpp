@@ -1,10 +1,16 @@
 // Copyright czm. All Rights Reserved.
 
 #include "HotUpdateDiffTool.h"
+#include "HotUpdateDiffToolProjection.h"
 #include "HotUpdateEditor.h"
 #include "HotUpdateUtils.h"
 #include "Misc/Paths.h"
 #include "Snapshot/SourceSnapshotReader.h"
+
+namespace HotUpdateDiffTool
+{
+	static bool ReadManifest(const FString& Path, FHotUpdateSourceSnapshot& Out);
+}
 
 FHotUpdateDiffReport FHotUpdateDiffTool::CompareManifests(
 	const FString& BaseManifestPath,
@@ -13,49 +19,24 @@ FHotUpdateDiffReport FHotUpdateDiffTool::CompareManifests(
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("CompareManifests: Base='%s', Target='%s'"),
 		*BaseManifestPath, *TargetManifestPath);
 
-	FHotUpdateDiffReport Report;
-	Report.BaseVersion = BaseManifestPath;
-	Report.TargetVersion = TargetManifestPath;
-
-	// 解析基础Manifest
-	TMap<FString, FHotUpdateManifestEntry> BaseEntries;
-	if (!ParseManifestFile(BaseManifestPath, BaseEntries, Report.BaseVersion))
+	FHotUpdateSourceSnapshot Base, Target;
+	if (!HotUpdateDiffTool::ReadManifest(BaseManifestPath, Base))
 	{
 		UE_LOG(LogHotUpdateEditor, Error, TEXT("无法解析基础Manifest: %s"), *BaseManifestPath);
-		return Report;
+		return {};
 	}
-
-	// 解析目标Manifest
-	TMap<FString, FHotUpdateManifestEntry> TargetEntries;
-	if (!ParseManifestFile(TargetManifestPath, TargetEntries, Report.TargetVersion))
+	if (!HotUpdateDiffTool::ReadManifest(TargetManifestPath, Target))
 	{
 		UE_LOG(LogHotUpdateEditor, Error, TEXT("无法解析目标Manifest: %s"), *TargetManifestPath);
-		return Report;
+		return {};
 	}
 
-	// 将 ManifestEntry 转换为 Hash/Size TMap 以使用公共差异计算函数
-	TMap<FString, FString> BaseHashes;
-	TMap<FString, int64> BaseSizes;
-	TMap<FString, FString> TargetHashes;
-	TMap<FString, int64> TargetSizes;
-	TArray<FString> TargetPaths;
-
-	for (const auto& Pair : BaseEntries)
-	{
-		BaseHashes.Add(Pair.Key, Pair.Value.FileHash);
-		BaseSizes.Add(Pair.Key, Pair.Value.FileSize);
-	}
-
-	for (const auto& Pair : TargetEntries)
-	{
-		TargetHashes.Add(Pair.Key, Pair.Value.FileHash);
-		TargetSizes.Add(Pair.Key, Pair.Value.FileSize);
-		TargetPaths.Add(Pair.Key);
-	}
-
-	// 使用公共差异计算函数
-	TArray<FString> ChangedAssets;
-	HotUpdateUtils::CalculateAssetDiff(TargetPaths, TargetHashes, TargetSizes, BaseHashes, BaseSizes, ChangedAssets, Report);
+	FHotUpdateDiffOptions Options;
+	Options.bHistoryOnly = true;
+	auto Report = HotUpdateDiffTool::Project(HotUpdateDiff::CompareSnapshots(Base, Target, Options));
+	// 旧报告只有两个显示槽。缺少身份时区分两侧，路径仅用于上面的定位日志。
+	Report.BaseVersion = Base.Version.IsEmpty() ? TEXT("基准（版本未知）") : Base.Version;
+	Report.TargetVersion = Target.Version.IsEmpty() ? TEXT("目标（版本未知）") : Target.Version;
 
 	// 更新差异描述为友好格式（使用公共 FormatFileSize）
 	for (FHotUpdateAssetDiff& Diff : Report.AddedAssets)
@@ -108,14 +89,10 @@ FName FHotUpdateDiffTool::GetAssetIconName(const FString& AssetPath)
 	return FName("ClassIcon.Object");
 }
 
-bool FHotUpdateDiffTool::ParseManifestFile(
-	const FString& ManifestPath,
-	TMap<FString, FHotUpdateManifestEntry>& OutEntries,
-	FString& OutVersion)
+bool HotUpdateDiffTool::ReadManifest(const FString& Path, FHotUpdateSourceSnapshot& Out)
 {
 	// 比较模式允许没有容器历史的旧清单。版本与条目必须取自同一次读取。
-	const auto Read = FHotUpdateSourceSnapshotReader::Read(ManifestPath);
-	OutEntries.Reset();
+	auto Read = FHotUpdateSourceSnapshotReader::Read(Path);
 	for (const auto& Diagnostic : Read.Diagnostics)
 	{
 		const FString Detail = FString::Printf(TEXT("ParseManifestFile [%s] %s %s"),
@@ -138,19 +115,7 @@ bool FHotUpdateDiffTool::ParseManifestFile(
 		return false;
 	}
 
-	OutVersion = Read.Snapshot.Version.IsEmpty() ? ManifestPath : Read.Snapshot.Version;
-	OutEntries.Reserve(Read.Snapshot.Entries.Num());
-	for (const auto& Source : Read.Snapshot.Entries)
-	{
-		FHotUpdateManifestEntry& Entry = OutEntries.Add(Source.Key);
-		Entry.FilePath = Source.Key;
-		Entry.FileSize = Source.SourceBytes;
-		Entry.FileHash = Source.SourceHash;
-		if (const int32* ChunkId = Read.LegacyChunkIds.Find(Source.Key))
-		{
-			Entry.ChunkId = *ChunkId;
-		}
-	}
+	Out = MoveTemp(Read.Snapshot);
 	return true;
 }
 
