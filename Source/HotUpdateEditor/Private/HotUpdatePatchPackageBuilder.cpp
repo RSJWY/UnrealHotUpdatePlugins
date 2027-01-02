@@ -765,6 +765,7 @@ bool FHotUpdatePatchPackageBuilder::ComputeChanges(FPatchBuildContext& Ctx)
 	if ((Ctx.ChangedAssetPaths.Num() + Ctx.ChangedNonAssetPaths.Num()) == 0)
 	{
 		CurrentResult.bSuccess = true;
+		CurrentResult.bNoChanges = true;
 		CurrentResult.ErrorMessage = TEXT("没有发现资源变更");
 		CurrentResult.DiffReport = Ctx.DiffReport;
 		return false;

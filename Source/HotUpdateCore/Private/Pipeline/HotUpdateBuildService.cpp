@@ -14,13 +14,14 @@
 struct FHotUpdateBuildService::FTask final : FRunnable
 {
 	FTask(FHotUpdateBuildRequest Request, TSharedRef<IHotUpdateContainerTool> Tool, EHotUpdateRunMode Mode,
-		FHotUpdatePipelineCallbacks::FExecute Execute, TWeakPtr<FHotUpdateBuildSubscription> InSubscriber)
+		FHotUpdatePipelineCallbacks::FExecute Execute, TWeakPtr<FHotUpdateBuildSubscription> InSubscriber,
+		FString ProjectRoot)
 		: Pipeline(MoveTemp(Request), MoveTemp(Tool), Mode,
-			{ MoveTemp(Execute), [this](FHotUpdateBuildProgress Event) { Sample(MoveTemp(Event)); }, {} })
+			{ MoveTemp(Execute), [this](FHotUpdateBuildProgress Event) { Sample(MoveTemp(Event)); }, {} },
+			MoveTemp(ProjectRoot))
 		, Handle(MakeShared<FHotUpdateAsyncBuild>(Pipeline))
 		, Subscriber(MoveTemp(InSubscriber))
 	{
-		if (const auto Target = Subscriber.Pin()) Target->RunId = Handle->RunId;
 	}
 
 	bool NeedsWorker() const
@@ -82,12 +83,12 @@ struct FHotUpdateBuildService::FTask final : FRunnable
 		}
 	}
 
-	void Publish()
+	void Publish(bool bStartRejected = false)
 	{
 		if (Handle->Outcome.IsSet() || !Pipeline.IsFinished()) return;
 		Handle->Outcome.Emplace(MoveTemp(Pipeline.Outcome));
 		const auto Target = Subscriber.Pin();
-		if (Target && Target->RunId == Handle->RunId && Target->OnComplete)
+		if (Target && (bStartRejected || Target->RunId == Handle->RunId) && Target->OnComplete)
 		{
 			Target->OnComplete(Handle->Outcome.GetValue());
 		}
@@ -160,17 +161,24 @@ FHotUpdateBuildService::~FHotUpdateBuildService()
 
 TSharedRef<const FHotUpdateAsyncBuild> FHotUpdateBuildService::Start(FHotUpdateBuildRequest Request,
 	TSharedRef<IHotUpdateContainerTool> Tool, EHotUpdateRunMode Mode, FHotUpdatePipelineCallbacks::FExecute Execute,
-	TWeakPtr<FHotUpdateBuildSubscription> Subscriber)
+	TWeakPtr<FHotUpdateBuildSubscription> Subscriber, FString ProjectRoot)
 {
 	check(IsInGameThread());
-	auto Task = MakeShared<FTask>(MoveTemp(Request), MoveTemp(Tool), Mode, MoveTemp(Execute), MoveTemp(Subscriber));
+	auto Task = MakeShared<FTask>(MoveTemp(Request), MoveTemp(Tool), Mode, MoveTemp(Execute), MoveTemp(Subscriber),
+		MoveTemp(ProjectRoot));
 	if (State->bStopped)
 	{
 		Task->Pipeline.Fail(TEXT("BuildServiceStopped"), TEXT("构建服务已经关闭。"));
-		Task->Publish();
+		Task->Publish(true);
+	}
+	else if (Mode == EHotUpdateRunMode::Build && !Task->Pipeline.PrepareWorkspace())
+	{
+		// 拒绝同面板的重复提交时不改写正在执行的 RunId。
+		Task->Publish(true);
 	}
 	else
 	{
+		if (const auto Target = Task->Subscriber.Pin()) Target->RunId = Task->Handle->RunId;
 		State->Tasks.Add(Task);
 	}
 	return Task->Handle;

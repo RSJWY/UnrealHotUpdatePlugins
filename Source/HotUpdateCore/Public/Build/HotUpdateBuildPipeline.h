@@ -5,9 +5,16 @@
 #include "Build/HotUpdateBuildContext.h"
 #include "Containers/ArrayView.h"
 #include "Templates/Function.h"
+#include "Templates/UniquePtr.h"
 #include <atomic>
 
-enum class EHotUpdateRunMode : uint8 { Build, Preview };
+enum class EHotUpdateRunMode : uint8
+{
+	Build, Preview,
+#if WITH_DEV_AUTOMATION_TESTS
+	InMemoryTest, // 纯数据替身：不申请写权，不允许写共享配置。
+#endif
+};
 enum class EHotUpdateStepThread : uint8 { GameThread, Worker };
 enum class EHotUpdateStepRole : uint8 { Required, Analysis, Optional, Commit };
 enum class EHotUpdateStepAction : uint8 { Continue, Skipped, StopNoChanges, Blocked, Failed, Cancelled };
@@ -62,6 +69,7 @@ private:
 struct FHotUpdatePipelineCallbacks
 {
 	// 步骤只同步返回本步结果，不能持有上下文引用或通知整轮完成。
+	// 长任务轮询取消；工具不能安全中止时仍须等本轮进程退出后才可返回。
 	using FExecute = TFunction<FHotUpdateStepResult(const FHotUpdateBuildStep&, FHotUpdateBuildContext&,
 		const FHotUpdateBuildCancellation&)>;
 	FExecute Execute;
@@ -77,8 +85,10 @@ struct FHotUpdatePipelineCallbacks
 class HOTUPDATECORE_API FHotUpdateBuildPipeline
 {
 public:
+	/** Build 必须传入已有项目目录；显式输出取 Request.OutputRoot。预览不访问工作目录。 */
 	FHotUpdateBuildPipeline(FHotUpdateBuildRequest Request, TSharedRef<IHotUpdateContainerTool> Tool,
-		EHotUpdateRunMode Mode, FHotUpdatePipelineCallbacks Callbacks);
+		EHotUpdateRunMode Mode, FHotUpdatePipelineCallbacks Callbacks, FString ProjectRoot = {});
+	~FHotUpdateBuildPipeline();
 
 	FGuid GetRunId() const { return Context.RunId; }
 	FHotUpdateBuildCancellation GetCancellation() const { return Cancellation; }
@@ -92,6 +102,7 @@ public:
 
 private:
 	friend class FHotUpdateBuildService;
+	bool PrepareWorkspace();
 	bool Finish(EHotUpdateBuildStatus Status);
 	bool Fail(FName Code, const TCHAR* Message);
 
@@ -100,6 +111,7 @@ private:
 	FHotUpdatePipelineCallbacks Hooks;
 	TConstArrayView<FHotUpdateBuildStep> Steps;
 	EHotUpdateRunMode Mode;
+	TUniquePtr<FHotUpdateBuildWorkspace> Workspace;
 	int32 Index = 0;
 	bool bAdvancing = false;
 	bool bFinished = false;

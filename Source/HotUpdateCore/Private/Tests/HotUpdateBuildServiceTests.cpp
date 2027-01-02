@@ -107,12 +107,12 @@ bool FHotUpdateServiceParity::RunTest(const FString&)
 			Request.Kind = Kind;
 			Request.TargetVersion = TEXT("1.2.3");
 			auto Sync = MakeShared<FTrace>();
-			FHotUpdateBuildPipeline Stack(Request, MakeShared<FTool>(), EMode::Build, { Steps(Sync, true, bFail), {}, {} });
+			FHotUpdateBuildPipeline Stack(Request, MakeShared<FTool>(), EMode::InMemoryTest, { Steps(Sync, true, bFail), {}, {} });
 			const auto Expected = Stack.Run();
 			auto Service = MakeShared<FHotUpdateBuildService>();
 			auto AsyncTrace = MakeShared<FTrace>();
 			auto Panel = Subscribe(AsyncTrace);
-			auto Handle = Service->Start(Request, MakeShared<FTool>(), EMode::Build, Steps(AsyncTrace, false, bFail), Panel);
+			auto Handle = Service->Start(Request, MakeShared<FTool>(), EMode::InMemoryTest, Steps(AsyncTrace, false, bFail), Panel);
 			Request.TargetVersion = TEXT("modified");
 			TestFalse(TEXT("启动后分帧推进"), Handle->Outcome.IsSet());
 			AddCommand(Until([this, Service, Panel, Handle, Sync, AsyncTrace, Expected, bFail]()
@@ -252,7 +252,7 @@ bool FHotUpdateServiceShutdown::RunTest(const FString&)
 	auto Panel = Subscribe(Trace);
 	TSharedPtr<FTool> Tool = MakeShared<FTool>();
 	TWeakPtr<FTool> WeakTool = Tool;
-	auto Handle = Service->Start({}, Tool.ToSharedRef(), EMode::Build,
+	auto Handle = Service->Start({}, Tool.ToSharedRef(), EMode::InMemoryTest,
 		[Probe](const FHotUpdateBuildStep& Step, FHotUpdateBuildContext&, const FHotUpdateBuildCancellation& Cancel)
 		{
 			if (Step.Role == ERole::Analysis)
@@ -277,7 +277,7 @@ bool FHotUpdateServiceShutdown::RunTest(const FString&)
 		TestTrue(TEXT("停止时先取消、等待独立工作线程结束再释放工具"), Probe->SawCancel.load()
 			&& Service->IsIdle() && !WeakTool.IsValid() && Handle->Outcome.IsSet() && Handle->Outcome->Status == EStatus::Cancelled);
 		TestTrue(TEXT("关闭后解除订阅"), Trace->Events.Num() == Before && Trace->Completions == 0);
-		auto Rejected = Service->Start({}, MakeShared<FTool>(), EMode::Build, Steps(Trace, false), Panel);
+		auto Rejected = Service->Start({}, MakeShared<FTool>(), EMode::InMemoryTest, Steps(Trace, false), Panel);
 		TestTrue(TEXT("停止接单且新请求得到一次可识别的失败"), Rejected->Outcome.IsSet()
 			&& Rejected->Outcome->Status == EStatus::Failed && Rejected->Outcome->Diagnostics.Num() == 1
 			&& Rejected->Outcome->Diagnostics[0].Code == TEXT("BuildServiceStopped")

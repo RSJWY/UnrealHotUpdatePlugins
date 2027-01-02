@@ -4,6 +4,7 @@
 
 #include "HAL/PlatformTime.h"
 #include "Math/UnrealMathUtility.h"
+#include "Pipeline/HotUpdateBuildWorkspace.h"
 #include "Templates/UnrealTemplate.h"
 
 namespace HotUpdatePipeline
@@ -80,7 +81,7 @@ bool FHotUpdateBuildCancellation::Close() const
 }
 
 FHotUpdateBuildPipeline::FHotUpdateBuildPipeline(FHotUpdateBuildRequest Request, TSharedRef<IHotUpdateContainerTool> Tool,
-	EHotUpdateRunMode InMode, FHotUpdatePipelineCallbacks Callbacks)
+	EHotUpdateRunMode InMode, FHotUpdatePipelineCallbacks Callbacks, FString ProjectRoot)
 	: Context(MakeShared<FHotUpdateBuildRequest>(MoveTemp(Request)), MoveTemp(Tool))
 	, Hooks(MoveTemp(Callbacks))
 	, Steps(HotUpdatePipeline::SelectSteps(Context.Request->Kind))
@@ -90,11 +91,29 @@ FHotUpdateBuildPipeline::FHotUpdateBuildPipeline(FHotUpdateBuildRequest Request,
 	{
 		Steps = Steps.Left(2);
 	}
+	else if (Mode == EHotUpdateRunMode::Build)
+	{
+		Workspace = MakeUnique<FHotUpdateBuildWorkspace>(MoveTemp(ProjectRoot));
+	}
 	Outcome.RunId = Context.RunId;
 	Outcome.Kind = Context.Request->Kind;
 	Outcome.Platform = Context.Request->Platform;
 	Outcome.TargetVersion = Context.Request->TargetVersion;
 	Outcome.ParentVersion = Context.Request->ParentVersion;
+}
+
+FHotUpdateBuildPipeline::~FHotUpdateBuildPipeline() = default;
+
+bool FHotUpdateBuildPipeline::PrepareWorkspace()
+{
+	if (!Workspace || Context.Workspace) return true;
+	if (!Workspace->Acquire(Context, Outcome.Diagnostics))
+	{
+		const bool bBusy = Outcome.Diagnostics.Last().Code == TEXT("Busy");
+		return Finish(bBusy ? EHotUpdateBuildStatus::Blocked : EHotUpdateBuildStatus::Failed);
+	}
+	Context.Workspace = Workspace.Get();
+	return true;
 }
 
 const FHotUpdateBuildStep* FHotUpdateBuildPipeline::NextStep() const
@@ -118,7 +137,11 @@ bool FHotUpdateBuildPipeline::Advance()
 		return false;
 	}
 	TGuardValue<bool> Guard(bAdvancing, true);
-	if (Mode != EHotUpdateRunMode::Build && Mode != EHotUpdateRunMode::Preview)
+	if (Mode != EHotUpdateRunMode::Build && Mode != EHotUpdateRunMode::Preview
+#if WITH_DEV_AUTOMATION_TESTS
+		&& Mode != EHotUpdateRunMode::InMemoryTest
+#endif
+	)
 	{
 		return Fail(TEXT("InvalidRunMode"), TEXT("执行模式无效。"));
 	}
@@ -138,6 +161,8 @@ bool FHotUpdateBuildPipeline::Advance()
 	{
 		return Finish(EStatus::Cancelled);
 	}
+	if (!PrepareWorkspace()) return false;
+	if (Cancellation.IsCancellationRequested()) return Finish(EStatus::Cancelled);
 	if (Hooks.OnProgress)
 	{
 		Hooks.OnProgress({ Context.RunId, Step->StepId, Index + 1, Steps.Num(), Step->StepId.ToString(), !bCommit });
@@ -175,7 +200,9 @@ bool FHotUpdateBuildPipeline::Advance()
 	{
 	case EAction::Failed: return Finish(EStatus::Failed);
 	case EAction::Blocked: return Finish(EStatus::Blocked);
-	case EAction::Cancelled: return Finish(EStatus::Cancelled);
+	case EAction::Cancelled:
+		if (bCommit) return Fail(TEXT("InvalidCommitResult"), TEXT("提交开始后必须返回提交或恢复结果。"));
+		return Finish(bError ? EStatus::Failed : EStatus::Cancelled);
 	case EAction::Continue:
 	case EAction::Skipped:
 	case EAction::StopNoChanges:
@@ -230,6 +257,7 @@ bool FHotUpdateBuildPipeline::Fail(FName Code, const TCHAR* Message)
 bool FHotUpdateBuildPipeline::Finish(EHotUpdateBuildStatus Status)
 {
 	using EStatus = EHotUpdateBuildStatus;
+	if (bFinished) return false;
 	if (!Cancellation.Close() && (Status == EStatus::Ready || Status == EStatus::NoChanges))
 	{
 		Status = EStatus::Cancelled;
@@ -239,7 +267,15 @@ bool FHotUpdateBuildPipeline::Finish(EHotUpdateBuildStatus Status)
 	Outcome.Plan = MoveTemp(Context.Plan);
 	if (Context.Diff.IsSet()) Outcome.Diff = MoveTemp(Context.Diff.GetValue());
 	if (Status == EStatus::Succeeded) Outcome.Artifacts = MoveTemp(Context.Artifacts);
+	if (Workspace)
+	{
+		Context.Workspace = nullptr;
+		Workspace->Release(Outcome.Diagnostics);
+		Workspace.Reset();
+	}
 	bFinished = true;
-	if (Hooks.OnComplete) Hooks.OnComplete(Outcome);
+	auto Complete = MoveTemp(Hooks.OnComplete);
+	Hooks = {};
+	if (Complete) Complete(Outcome);
 	return false;
 }

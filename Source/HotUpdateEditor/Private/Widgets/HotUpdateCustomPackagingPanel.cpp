@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "Widgets/HotUpdateCustomPackagingPanel.h"
+#include "Adapters/HotUpdateBuildEntry.h"
 #include "Widgets/HotUpdatePanelState.h"
 #include "HotUpdateEditorSettings.h"
 #include "HotUpdateEditorStyle.h"
@@ -737,7 +738,7 @@ FReply SHotUpdateCustomPackagingPanel::OnPackageClicked()
 	CustomConfig.IoStoreConfig.bUseIoStore = (PackageConfig.OutputFormat == EHotUpdateOutputFormat::IoStore);
 	CustomConfig.bSynchronousMode = false;
 
-	CustomPackageBuilder->BuildCustomPackageAsync(CustomConfig);
+	FHotUpdateBuildEntry().Custom(*CustomPackageBuilder, CustomConfig);
 
 	return FReply::Handled();
 }
@@ -747,9 +748,7 @@ FReply SHotUpdateCustomPackagingPanel::OnCancelClicked()
 	if (bIsPackaging)
 	{
 		CancelCurrentBuild();
-		bIsPackaging = false;
-		SetStatusText(LOCTEXT("CancelledStatus", "已取消").ToString(), FHotUpdateEditorStyle::GetWarningColor());
-		ResetProgressUI();
+		SetStatusText(LOCTEXT("CancellationPending", "已请求取消，等待构建结果…").ToString(), FHotUpdateEditorStyle::GetWarningColor());
 	}
 	return FReply::Handled();
 }

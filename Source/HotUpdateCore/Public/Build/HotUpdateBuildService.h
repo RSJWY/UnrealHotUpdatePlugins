@@ -43,7 +43,8 @@ public:
 	/** Execute 不得捕获面板或栈引用。订阅者仅在游戏线程收到每帧合并的项进度和一次终态。 */
 	TSharedRef<const FHotUpdateAsyncBuild> Start(FHotUpdateBuildRequest Request,
 		TSharedRef<IHotUpdateContainerTool> Tool, EHotUpdateRunMode Mode,
-		FHotUpdatePipelineCallbacks::FExecute Execute, TWeakPtr<FHotUpdateBuildSubscription> Subscriber = {});
+		FHotUpdatePipelineCallbacks::FExecute Execute, TWeakPtr<FHotUpdateBuildSubscription> Subscriber = {},
+		FString ProjectRoot = {});
 
 	bool IsIdle() const;
 

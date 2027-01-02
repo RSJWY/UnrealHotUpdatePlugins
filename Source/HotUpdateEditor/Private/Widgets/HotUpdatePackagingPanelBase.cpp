@@ -169,7 +169,8 @@ void SHotUpdatePackagingPanelBase::HandlePackagingCompleteImpl(
 	const FString& OutputPath,
 	int64 PatchSize,
 	int32 AssetCount,
-	const FString& ErrorMessage)
+	const FString& ErrorMessage,
+	bool bNoChanges)
 {
 	bIsPackaging = false;
 
@@ -179,6 +180,12 @@ void SHotUpdatePackagingPanelBase::HandlePackagingCompleteImpl(
 		ProgressNotification.Reset();
 	}
 
+	if (bSuccess && bNoChanges)
+	{
+		ResetProgressUI();
+		SetStatusText(TEXT("无可打包的变更，未生成新版本。"), FHotUpdateEditorStyle::GetWarningColor());
+		return;
+	}
 	if (bSuccess)
 	{
 		FString SuccessMsg = FString::Printf(

@@ -786,6 +786,9 @@ struct HOTUPDATEEDITOR_API FHotUpdatePatchPackageResult
 	UPROPERTY(BlueprintReadOnly, Category = "Result")
 	FString ErrorMessage;
 
+	// 仅供旧委托区分正常退出与真正发布，不持久化。
+	bool bNoChanges = false;
+
 	FHotUpdatePatchPackageResult()
 		: bSuccess(false)
 		, ChangedAssetCount(0)

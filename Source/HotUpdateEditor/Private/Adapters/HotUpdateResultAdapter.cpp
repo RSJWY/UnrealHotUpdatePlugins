@@ -85,6 +85,7 @@ namespace HotUpdateBuildAdapter
 	{
 		FHotUpdatePatchPackageResult Result;
 		Result.bSuccess = MapStatus(Outcome, EHotUpdateBuildKind::Patch, Result.ErrorMessage);
+		Result.bNoChanges = Result.bSuccess && Outcome.Status == EHotUpdateBuildStatus::NoChanges;
 		if (Outcome.Kind != EHotUpdateBuildKind::Patch)
 		{
 			return Result;

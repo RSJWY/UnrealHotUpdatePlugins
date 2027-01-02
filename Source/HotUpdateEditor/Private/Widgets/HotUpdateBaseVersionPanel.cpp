@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "Widgets/HotUpdateBaseVersionPanel.h"
+#include "Adapters/HotUpdateBuildEntry.h"
 #include "Widgets/HotUpdateMainWindow.h"
 #include "Widgets/HotUpdatePanelState.h"
 #include "HotUpdateEditor.h"
@@ -423,7 +424,7 @@ FReply SHotUpdateBaseVersionPanel::OnBuildClicked()
 	StatusTextBlock->SetColorAndOpacity(FHotUpdateEditorStyle::GetProcessingColor());
 	ProgressBar->SetPercent(0.0f);
 
-	Builder->BuildBaseVersion(BuildConfig);
+	FHotUpdateBuildEntry().Base(*Builder, BuildConfig);
 
 	return FReply::Handled();
 }
@@ -433,9 +434,7 @@ FReply SHotUpdateBaseVersionPanel::OnCancelClicked()
 	if (bIsPackaging)
 	{
 		CancelCurrentBuild();
-		bIsPackaging = false;
-		SetStatusText(LOCTEXT("CancelledStatus", "已取消").ToString(), FHotUpdateEditorStyle::GetWarningColor());
-		ResetProgressUI();
+		SetStatusText(LOCTEXT("CancellationPending", "已请求取消，等待构建结果…").ToString(), FHotUpdateEditorStyle::GetWarningColor());
 	}
 	return FReply::Handled();
 }

@@ -54,7 +54,8 @@ protected:
 		const FString& OutputPath,
 		int64 PatchSize,
 		int32 AssetCount,
-		const FString& ErrorMessage);
+		const FString& ErrorMessage,
+		bool bNoChanges = false);
 
 	// === 取消操作 ===
 	virtual void CancelCurrentBuild() {}

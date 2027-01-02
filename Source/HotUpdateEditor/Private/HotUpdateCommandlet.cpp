@@ -2,6 +2,7 @@
 
 #include "HotUpdateCommandlet.h"
 #include "HotUpdateEditor.h"
+#include "Adapters/HotUpdateBuildEntry.h"
 #include "HotUpdateUtils.h"
 #include "HotUpdateBaseVersionBuilder.h"
 #include "HotUpdateVersionManager.h"
@@ -310,7 +311,7 @@ int32 UHotUpdateCommandlet::ExecuteBasePackage()
 	});
 
 	// 开始构建
-	Builder.BuildBaseVersion(Config);
+	FHotUpdateBuildEntry().Base(Builder, Config);
 
 	if (Builder.IsBuilding() || CompletionCount != 1)
 	{
@@ -382,7 +383,12 @@ int32 UHotUpdateCommandlet::ExecutePatchPackage()
 
 	// 执行构建
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("开始构建热更包..."));
-	FHotUpdatePatchPackageResult Result = Builder.BuildPatchPackage(Config);
+	FHotUpdatePatchPackageResult Result = FHotUpdateBuildEntry().Patch(Builder, Config, ParseTextureFormat(TextureFormatStr));
+	if (Result.bNoChanges)
+	{
+		UE_LOG(LogHotUpdateCommandlet, Log, TEXT("没有生成新版本。"));
+		return 0;
+	}
 
 	if (Result.bSuccess)
 	{

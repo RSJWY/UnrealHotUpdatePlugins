@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "Widgets/HotUpdatePackagingPanel.h"
+#include "Adapters/HotUpdateBuildEntry.h"
 #include "Widgets/HotUpdateMainWindow.h"
 #include "Widgets/HotUpdatePanelState.h"
 #include "HotUpdateEditor.h"
@@ -760,7 +761,7 @@ FReply SHotUpdatePackagingPanel::OnPackageClicked()
 	ProgressTextBlock->SetText(FText::GetEmpty());
 	ProgressBar->SetPercent(0.0f);
 
-	PatchPackageBuilder->BuildPatchPackageAsync(PatchConfig);
+	FHotUpdateBuildEntry().Patch(*PatchPackageBuilder, PatchConfig, PackageConfig.AndroidTextureFormat);
 
 	return FReply::Handled();
 }
@@ -770,9 +771,7 @@ FReply SHotUpdatePackagingPanel::OnCancelClicked()
 	if (bIsPackaging)
 	{
 		CancelCurrentBuild();
-		bIsPackaging = false;
-		SetStatusText(LOCTEXT("CancelledStatus", "已取消").ToString(), FHotUpdateEditorStyle::GetWarningColor());
-		ResetProgressUI();
+		SetStatusText(LOCTEXT("CancellationPending", "已请求取消，等待构建结果…").ToString(), FHotUpdateEditorStyle::GetWarningColor());
 	}
 	return FReply::Handled();
 }
@@ -792,9 +791,9 @@ FReply SHotUpdatePackagingPanel::OnBrowseOutputDirectory()
 
 void SHotUpdatePackagingPanel::OnPackagingComplete(const FHotUpdatePatchPackageResult& Result)
 {
-	HandlePackagingCompleteImpl(Result.bSuccess, Result.PatchUtocPath, Result.PatchSize, Result.ChangedAssetCount, Result.ErrorMessage);
+	HandlePackagingCompleteImpl(Result.bSuccess, Result.PatchUtocPath, Result.PatchSize, Result.ChangedAssetCount, Result.ErrorMessage, Result.bNoChanges);
 
-	if (Result.bSuccess)
+	if (Result.bSuccess && !Result.bNoChanges)
 	{
 		// 版本已注册，通知所有标签刷新版本历史
 		SHotUpdateMainWindow::NotifyVersionHistoryChanged();

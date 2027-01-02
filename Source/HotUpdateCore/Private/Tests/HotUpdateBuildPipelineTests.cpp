@@ -108,7 +108,7 @@ bool FHotUpdatePipelineOrderedSteps::RunTest(const FString&)
 	using namespace HotUpdatePipelineTests;
 	for (const FRoute& Route : Routes)
 	{
-		for (const EMode Mode : { EMode::Build, EMode::Preview })
+		for (const EMode Mode : { EMode::InMemoryTest, EMode::Preview })
 		{
 			FRecorder Record;
 			FHotUpdateBuildRequest Request;
@@ -162,7 +162,7 @@ bool FHotUpdatePipelineFailEachStep::RunTest(const FString&)
 				{ TEXT("FirstError"), EHotUpdateDiagnosticSeverity::Error, {}, {}, {}, {} },
 				{ TEXT("LastInfo"), EHotUpdateDiagnosticSeverity::Info, {}, {}, {}, {} }
 			};
-			FHotUpdateBuildPipeline Run(Request, Record.Tool, EMode::Build, Record.Callbacks());
+			FHotUpdateBuildPipeline Run(Request, Record.Tool, EMode::InMemoryTest, Record.Callbacks());
 			const auto Failed = Run.Run();
 			Run.Advance();
 			TestTrue(*Route.Ids[Index].ToString(), Record.Calls == TArray<FName>(Route.Ids.GetData(), Index + 1)
@@ -171,7 +171,7 @@ bool FHotUpdatePipelineFailEachStep::RunTest(const FString&)
 			TestTrue(TEXT("保留首错和后续提示"), Failed.Diagnostics.Num() == 2 && Failed.Diagnostics[0].Code == TEXT("FirstError")
 				&& Failed.Diagnostics[0].Step == Route.Ids[Index] && Failed.Diagnostics[1].Code == TEXT("LastInfo"));
 			FRecorder Retry;
-			const auto Next = FHotUpdateBuildPipeline(Request, Retry.Tool, EMode::Build, Retry.Callbacks()).Run();
+			const auto Next = FHotUpdateBuildPipeline(Request, Retry.Tool, EMode::InMemoryTest, Retry.Callbacks()).Run();
 			TestTrue(TEXT("重试从全新上下文开始"), Next.Status == EStatus::Succeeded && Next.RunId != Failed.RunId
 				&& Next.Diagnostics.IsEmpty() && Retry.Calls == Route.Ids && Retry.bSameContext && Retry.Completions == 1);
 		}
@@ -198,7 +198,7 @@ bool FHotUpdatePipelineTerminals::RunTest(const FString&)
 		{
 			Record.Injected.Diagnostics.Add({ TEXT("IncompleteScan"), EHotUpdateDiagnosticSeverity::Error, {}, {}, {}, {} });
 		}
-		const auto Result = FHotUpdateBuildPipeline(Request, Record.Tool, EMode::Build, Record.Callbacks()).Run();
+		const auto Result = FHotUpdateBuildPipeline(Request, Record.Tool, EMode::InMemoryTest, Record.Callbacks()).Run();
 		TestTrue(*Patch[Index].ToString(), Result.Status == Expected && Record.Final == Expected && Record.Completions == 1
 			&& Record.Calls == TArray<FName>(Patch.GetData(), Index + 1) && Result.IsNormalExit() == (Expected == EStatus::NoChanges));
 	};
@@ -223,7 +223,7 @@ bool FHotUpdatePipelineRunIsolation::RunTest(const FString&)
 	using namespace HotUpdatePipelineTests;
 	FHotUpdateBuildRequest Request;
 	FRecorder First, Second;
-	FHotUpdateBuildPipeline A(Request, First.Tool, EMode::Build, First.Callbacks());
+	FHotUpdateBuildPipeline A(Request, First.Tool, EMode::InMemoryTest, First.Callbacks());
 	FHotUpdateBuildPipeline B(Request, Second.Tool, EMode::Preview, Second.Callbacks());
 	const auto Handle = A.GetCancellation();
 	TestTrue(TEXT("分段前可读所需线程"), A.NextStep() && A.NextStep()->Thread == EHotUpdateStepThread::GameThread);
@@ -243,7 +243,7 @@ bool FHotUpdatePipelineRunIsolation::RunTest(const FString&)
 	auto EarlyHooks = Early.Callbacks();
 	TOptional<FHotUpdateBuildCancellation> EarlyHandle;
 	EarlyHooks.OnProgress = [&EarlyHandle](FHotUpdateBuildProgress) { EarlyHandle->RequestCancel(); };
-	FHotUpdateBuildPipeline BeforeStep(Request, Early.Tool, EMode::Build, MoveTemp(EarlyHooks));
+	FHotUpdateBuildPipeline BeforeStep(Request, Early.Tool, EMode::InMemoryTest, MoveTemp(EarlyHooks));
 	EarlyHandle.Emplace(BeforeStep.GetCancellation());
 	TestTrue(TEXT("进度回调取消后不得再进入业务步骤"), BeforeStep.Run().Status == EStatus::Cancelled
 		&& Early.Calls.IsEmpty() && Early.Completions == 1);
@@ -261,9 +261,9 @@ bool FHotUpdatePipelineRunIsolation::RunTest(const FString&)
 			&& Result.Status == EStatus::Failed && Result.RunId.IsValid() && !Result.Diagnostics.IsEmpty()
 			&& Result.Diagnostics[0].Code == Code);
 	};
-	CheckRejected(static_cast<EKind>(255), EMode::Build, false, TEXT("InvalidBuildKind"));
+	CheckRejected(static_cast<EKind>(255), EMode::InMemoryTest, false, TEXT("InvalidBuildKind"));
 	CheckRejected(EKind::Base, static_cast<EMode>(255), false, TEXT("InvalidRunMode"));
-	CheckRejected(EKind::Base, EMode::Build, true, TEXT("MissingStepHandler"));
+	CheckRejected(EKind::Base, EMode::InMemoryTest, true, TEXT("MissingStepHandler"));
 	return true;
 }
 

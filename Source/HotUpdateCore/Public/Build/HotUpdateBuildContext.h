@@ -10,6 +10,8 @@
 
 struct FHotUpdateSourceSnapshot;
 struct FHotUpdatePatchPlan;
+class FHotUpdateBuildWorkspace;
+enum class EHotUpdateIntermediate : uint8 { MinimalPackageConfig, BasePackage };
 
 struct FHotUpdateResolvedBuildPaths
 {
@@ -41,6 +43,10 @@ struct FHotUpdateBuildContext
 	TOptional<FHotUpdateContainerToolResult> ToolResult;
 	FHotUpdateBuildArtifacts Artifacts;
 
+	/** 只在写任务步骤内可用。文件仅供本轮子进程只读，失败时向步骤的诊断列表追加原因。 */
+	HOTUPDATECORE_API bool WriteIntermediate(EHotUpdateIntermediate File, const FString& Json,
+		TArray<FHotUpdateDiagnostic>& Diagnostics);
+
 	/** 只能在当前步骤内同步调用。Total <= 0 表示忙碌，不推测百分比。 */
 	void ReportProgress(int32 Current, int32 Total, const FString& Message) const
 	{
@@ -49,5 +55,6 @@ struct FHotUpdateBuildContext
 
 private:
 	friend class FHotUpdateBuildPipeline;
+	FHotUpdateBuildWorkspace* Workspace = nullptr;
 	TFunction<void(int32, int32, const FString&)> ReportItems;
 };
