@@ -7,8 +7,8 @@
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
-#include "Misc/Guid.h"
 #include "Misc/Paths.h"
+#include "Tests/PatchTestFiles.h"
 
 namespace HotUpdateBaselineTests
 {
@@ -33,56 +33,12 @@ namespace HotUpdateBaselineTests
 		"version":{"version":"1.0.9","platform":"Windows"},"containers":[],
 		"files":[{"filePath":"/Game/Hero","fileSize":3,"fileHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]})");
 
-	static FString Row(const TCHAR* Version, const TCHAR* Parent, int32 Platform = 0, const FString& Path = {})
+	struct FFixture : FTestDirectory
 	{
-		return FString::Printf(TEXT(R"({"versionString":"%s","packageKind":%d,"baseVersion":"%s","platform":%d,
-			"fileManifestPath":"%s","utocPath":"","createdTime":"2026-01-01T00:00:00Z","assetCount":1,"packageSize":5})"),
-			Version, *Parent ? 1 : 0, Parent, Platform, *Path.ReplaceCharWithEscapedChar());
-	}
-
-	static FString Registry(const FString& Rows)
-	{
-		return TEXT("{\"versions\":[") + Rows + TEXT("]}");
-	}
-
-	struct FFixture
-	{
-		const FString Root = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir()
-			/ TEXT("Automation/HotUpdate/Baseline") / FGuid::NewGuid().ToString(EGuidFormats::Digits));
+		FFixture() : FTestDirectory(FPaths::ProjectSavedDir() / TEXT("Automation/HotUpdate/Baseline")) {}
 		const FHotUpdateBuildPaths Paths{ Root };
 		const FString Portable = Root / TEXT("import/9.9.9/other.json");
 		const FString Table = Paths.GetBuildRootDir() / TEXT("VersionRegistry.json");
-		const bool bOwned = !FPaths::DirectoryExists(Root) && IFileManager::Get().MakeDirectory(*Root, true);
-		TArray<FString> Written;
-
-		bool Save(const FString& Path, const FString& Text)
-		{
-			if (!bOwned || !FPaths::IsUnderDirectory(Path, Root)
-				|| !IFileManager::Get().MakeDirectory(*FPaths::GetPath(Path), true))
-			{
-				return false;
-			}
-			Written.AddUnique(Path);
-			return FFileHelper::SaveStringToFile(Text, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
-		}
-
-		~FFixture()
-		{
-			auto& Files = IFileManager::Get();
-			for (const auto& Path : Written)
-			{
-				Files.Delete(*Path);
-				FString Dir = FPaths::GetPath(Path);
-				while (Dir != Root && FPaths::IsUnderDirectory(Dir, Root) && Files.DeleteDirectory(*Dir))
-				{
-					Dir = FPaths::GetPath(Dir);
-				}
-			}
-			if (bOwned)
-			{
-				Files.DeleteDirectory(*Root);
-			}
-		}
 
 		FHotUpdateBuildRequest Request() const
 		{
