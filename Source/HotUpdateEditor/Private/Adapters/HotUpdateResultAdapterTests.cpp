@@ -21,7 +21,7 @@ bool FHotUpdateResultAdapterTest::RunTest(const FString& Parameters)
 	Files.ExecutablePath = TEXT("Archive/Game.apk");
 	Files.FileManifestPath = TEXT("Versions/filemanifest.json");
 	const auto Base = ToBaseResult(Outcome);
-	TestTrue(TEXT("Separate archive and source baseline"), Base.bSuccess && Base.ErrorMessage.IsEmpty()
+	TestTrue(TEXT("Separate archive and source baseline"), Base.bSuccess && !Base.bNoChanges && Base.ErrorMessage.IsEmpty()
 		&& Base.Platform == EHotUpdatePlatform::Android && Base.VersionString == Outcome.TargetVersion
 		&& Base.ExecutablePath == Files.ExecutablePath && Base.OutputDirectory == Files.OutputDirectory
 		&& Base.ResourceHashPath == Files.FileManifestPath);
@@ -68,7 +68,7 @@ bool FHotUpdateResultAdapterTest::RunTest(const FString& Parameters)
 	Files.PrimaryContainerPath = TEXT("Bundle.pak");
 	Files.DataContainerPath.Reset();
 	const auto Custom = ToCustomResult(Outcome);
-	TestTrue(TEXT("Legacy Pak path and 64-bit size"), Custom.bSuccess && Custom.PatchVersion == Outcome.TargetVersion
+	TestTrue(TEXT("Legacy Pak path and 64-bit size"), Custom.bSuccess && !Custom.bNoChanges && Custom.PatchVersion == Outcome.TargetVersion
 		&& Custom.OutputDirectory == Files.OutputDirectory && Custom.ManifestFilePath == Files.ManifestPath
 		&& Custom.PatchUtocPath == Files.PrimaryContainerPath && Custom.PatchSize == Files.ContainerSize
 		&& Custom.AssetCount == Files.AssetCount);
@@ -78,7 +78,7 @@ bool FHotUpdateResultAdapterTest::RunTest(const FString& Parameters)
 	Outcome.Kind = EHotUpdateBuildKind::Patch;
 	Outcome.Status = EHotUpdateBuildStatus::NoChanges;
 	const auto Empty = ToPatchResult(Outcome);
-	TestTrue(TEXT("NoChanges is not a new package"), Empty.bSuccess && !Empty.ErrorMessage.IsEmpty()
+	TestTrue(TEXT("NoChanges is not a new package"), Empty.bSuccess && Empty.bNoChanges && !Empty.ErrorMessage.IsEmpty()
 		&& Empty.PatchUtocPath.IsEmpty() && Empty.ManifestFilePath.IsEmpty());
 	Outcome.Status = EHotUpdateBuildStatus::Cancelled;
 	TestFalse(TEXT("Cancel is not success"), ToPatchResult(Outcome).bSuccess);
@@ -89,6 +89,13 @@ bool FHotUpdateResultAdapterTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("First blocking diagnostic"), !Failure.bSuccess && Failure.ErrorMessage == TEXT("first"));
 	Outcome.Status = EHotUpdateBuildStatus::Succeeded;
 	TestFalse(TEXT("Error wins over inconsistent success"), ToPatchResult(Outcome).bSuccess);
+	Outcome.Status = EHotUpdateBuildStatus::NoChanges;
+	Outcome.Kind = EHotUpdateBuildKind::Base;
+	const auto BadBase = ToBaseResult(Outcome);
+	Outcome.Kind = EHotUpdateBuildKind::Custom;
+	const auto BadCustom = ToCustomResult(Outcome);
+	TestTrue(TEXT("Errors cannot be masked by NoChanges"), !BadBase.bSuccess && !BadBase.bNoChanges
+		&& !BadCustom.bSuccess && !BadCustom.bNoChanges);
 	return !HasAnyErrors();
 }
 

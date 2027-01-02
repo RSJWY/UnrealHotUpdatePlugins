@@ -4,6 +4,7 @@
 
 #include "Containers/StringConv.h"
 #include "HAL/FileManager.h"
+#include "HAL/UnrealMemory.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/SecureHash.h"
@@ -14,6 +15,9 @@
 #include "Windows/WindowsHWrapper.h"
 #else
 #include "HAL/PlatformMutex.h"
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace HotUpdateWorkspace
@@ -58,11 +62,71 @@ namespace HotUpdateWorkspace
 	static const TCHAR* Minimal = TEXT("MinimalPackageConfig.json");
 	static const TCHAR* Identity = TEXT("HotUpdateBasePackage.json");
 
+	static bool IsPlain(const FString& Path, fs::file_type Type)
+	{
+#if PLATFORM_WINDOWS
+		// symlink_status 不能识别所有 Windows 重解析点。
+		const auto Attributes = ::GetFileAttributesW(*Path);
+		if (Attributes == INVALID_FILE_ATTRIBUTES || (Attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+#endif
+		std::error_code Error;
+		return fs::symlink_status(Native(Path), Error).type() == Type;
+	}
+
 	static bool Matches(const FString& Path, const FString& Expected)
 	{
 		FString Actual;
-		return FFileHelper::LoadFileToString(Actual, *Path) && Actual.Equals(Expected, ESearchCase::CaseSensitive);
+		return IsPlain(Path, fs::file_type::regular) && FFileHelper::LoadFileToString(Actual, *Path)
+			&& Actual.Equals(Expected, ESearchCase::CaseSensitive);
 	}
+}
+
+// 整轮持有创建时的目录实体，避免换名后旧身份被复用。重新打开原路径时不跟随链接。
+struct FHotUpdateBuildWorkspace::FDirectoryHandle
+{
+	FDirectoryHandle(const FDirectoryHandle&) = delete;
+	FDirectoryHandle& operator=(const FDirectoryHandle&) = delete;
+
+#if PLATFORM_WINDOWS
+	explicit FDirectoryHandle(const FString& Path)
+		: Handle(::CreateFileW(*Path, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr))
+	{
+		FILE_ATTRIBUTE_TAG_INFO Attributes{};
+		bValid = Handle != INVALID_HANDLE_VALUE
+			&& ::GetFileInformationByHandleEx(Handle, FileAttributeTagInfo, &Attributes, sizeof(Attributes))
+			&& (Attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY
+			&& ::GetFileInformationByHandleEx(Handle, FileIdInfo, &Id, sizeof(Id));
+	}
+	~FDirectoryHandle() { if (Handle != INVALID_HANDLE_VALUE) ::CloseHandle(Handle); }
+	bool SameAs(const FDirectoryHandle& Other) const
+	{
+		return bValid && Other.bValid && Id.VolumeSerialNumber == Other.Id.VolumeSerialNumber
+			&& FMemory::Memcmp(&Id.FileId, &Other.Id.FileId, sizeof(Id.FileId)) == 0;
+	}
+	void* Handle;
+	FILE_ID_INFO Id{};
+#else
+	explicit FDirectoryHandle(const FString& Path)
+		: Descriptor(::open(HotUpdateWorkspace::Native(Path).c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC))
+	{
+		bValid = Descriptor >= 0 && ::fstat(Descriptor, &Id) == 0 && S_ISDIR(Id.st_mode);
+	}
+	~FDirectoryHandle() { if (Descriptor >= 0) ::close(Descriptor); }
+	bool SameAs(const FDirectoryHandle& Other) const
+	{
+		return bValid && Other.bValid && Id.st_dev == Other.Id.st_dev && Id.st_ino == Other.Id.st_ino;
+	}
+	int Descriptor;
+	struct stat Id{};
+#endif
+	bool bValid = false;
+};
+
+bool FHotUpdateBuildWorkspace::OwnsWork() const
+{
+	return WorkHandle && WorkHandle->SameAs(FDirectoryHandle(Work))
+		&& HotUpdateWorkspace::Matches(Work / TEXT(".owner"), FPaths::GetCleanFilename(Work));
 }
 
 struct FHotUpdateBuildWorkspace::FLock
@@ -114,10 +178,12 @@ bool FHotUpdateBuildWorkspace::Acquire(FHotUpdateBuildContext& Context, TArray<F
 	Project = FPaths::ConvertRelativePathToFull(Project);
 	FPaths::NormalizeDirectoryName(Project);
 	const FHotUpdateBuildPaths Paths(Project / TEXT("Saved"));
+	TArray<FString, TInlineAllocator<2>> HeldKeys;
 	const auto Take = [&](const FString& Path, FName Step)
 	{
 		const FString Key = LockKey(Path);
 		if (Key.IsEmpty()) return ErrorAt(Diagnostics, TEXT("InvalidLockPath"), Step, Path, TEXT("无法解析写入路径。"));
+		if (HeldKeys.Contains(Key)) return true;
 		auto Lock = MakeUnique<FLock>(Key);
 		if (!Lock->IsValid())
 		{
@@ -125,6 +191,7 @@ bool FHotUpdateBuildWorkspace::Acquire(FHotUpdateBuildContext& Context, TArray<F
 				: ErrorAt(Diagnostics, TEXT("LockFailed"), Step, Path, TEXT("无法取得操作系统写锁。"));
 		}
 		Locks.Add(MoveTemp(Lock));
+		HeldKeys.Add(Key);
 		return true;
 	};
 	if (!Take(Project, TEXT("ProjectLock"))) return false;
@@ -159,9 +226,11 @@ bool FHotUpdateBuildWorkspace::Acquire(FHotUpdateBuildContext& Context, TArray<F
 		return ErrorAt(Diagnostics, TEXT("WorkspaceCreateFailed"), TEXT("Workspace"), Candidate, TEXT("未能独占创建工作目录。"));
 	}
 	Work = Candidate;
-	if (!FFileHelper::SaveStringToFile(FPaths::GetCleanFilename(Work), *(Work / TEXT(".owner"))))
+	WorkHandle = MakeUnique<FDirectoryHandle>(Work);
+	if (!WorkHandle->bValid || !FFileHelper::SaveStringToFile(FPaths::GetCleanFilename(Work), *(Work / TEXT(".owner")))
+		|| !OwnsWork())
 	{
-		return ErrorAt(Diagnostics, TEXT("WorkspaceCreateFailed"), TEXT("Workspace"), Work, TEXT("无法保存工作目录归属。"));
+		return ErrorAt(Diagnostics, TEXT("WorkspaceCreateFailed"), TEXT("Workspace"), Work, TEXT("无法保存或确认工作目录归属。"));
 	}
 	Context.ResolvedPaths.WorkingDirectory = Work;
 	return true;
@@ -188,10 +257,11 @@ bool FHotUpdateBuildWorkspace::Write(EHotUpdateIntermediate File, const FString&
 	const FString Target = Dir / Name;
 	// 先在私有目录写完，再原子创建共享名。禁止先判断存在再打开写入（UE 写接口会截断旧文件）。
 	const FString Source = Work / FGuid::NewGuid().ToString(EGuidFormats::Digits);
-	if (!IFileManager::Get().MakeDirectory(*Dir, true)
-		|| !FFileHelper::SaveStringToFile(Json, *Source, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+	if (!OwnsWork() || !IFileManager::Get().MakeDirectory(*Dir, true) || !IsPlain(Dir, fs::file_type::directory)
+		|| !FFileHelper::SaveStringToFile(Json, *Source, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)
+		|| !OwnsWork() || !IsPlain(Source, fs::file_type::regular))
 	{
-		return ErrorAt(Diagnostics, TEXT("IntermediateWriteFailed"), TEXT("Workspace"), Target, TEXT("共享配置暂存失败。"));
+		return ErrorAt(Diagnostics, TEXT("IntermediateWriteFailed"), TEXT("Workspace"), Target, TEXT("目录归属不明或共享配置暂存失败。"));
 	}
 	std::error_code Error;
 	fs::create_hard_link(Native(Source), Native(Target), Error);
@@ -214,7 +284,9 @@ void FHotUpdateBuildWorkspace::Release(TArray<FHotUpdateDiagnostic>& Diagnostics
 		const auto Target = Native(Item.Path);
 		const auto Status = fs::symlink_status(Target, Error);
 		if (Status.type() == fs::file_type::not_found) continue;
-		if (!fs::is_regular_file(Status) || !fs::equivalent(Target, Native(Item.Source), Error)
+		if (!OwnsWork() || !IsPlain(FPaths::GetPath(Item.Path), fs::file_type::directory)
+			|| !fs::is_regular_file(Status) || !IsPlain(Item.Source, fs::file_type::regular)
+			|| !fs::equivalent(Target, Native(Item.Source), Error)
 			|| !Matches(Item.Path, Item.Json) || !fs::remove(Target, Error))
 		{
 			ErrorAt(Diagnostics, TEXT("IntermediateCleanupFailed"), TEXT("Cleanup"), Item.Path,
@@ -225,14 +297,14 @@ void FHotUpdateBuildWorkspace::Release(TArray<FHotUpdateDiagnostic>& Diagnostics
 	{
 		std::error_code Error;
 		const auto Dir = Native(Work);
-		const bool bOwned = fs::is_directory(fs::symlink_status(Dir, Error))
-			&& Matches(Work / TEXT(".owner"), FPaths::GetCleanFilename(Work));
+		const bool bOwned = OwnsWork();
 		if (bOwned) fs::remove_all(Dir, Error);
 		if (!bOwned || Error)
 		{
 			ErrorAt(Diagnostics, TEXT("WorkspaceCleanupFailed"), TEXT("Cleanup"), Work,
 				TEXT("工作目录归属不明或清理失败。"));
 		}
+		WorkHandle.Reset();
 		Work.Reset();
 	}
 	while (!Locks.IsEmpty()) Locks.RemoveAt(Locks.Num() - 1);

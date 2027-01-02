@@ -295,7 +295,11 @@ int32 UHotUpdateCommandlet::ExecuteBasePackage()
 	{
 		++CompletionCount;
 		bBuildSuccess = Result.bSuccess;
-		if (Result.bSuccess)
+		if (Result.bSuccess && Result.bNoChanges)
+		{
+			UE_LOG(LogHotUpdateCommandlet, Log, TEXT("没有生成新版本。"));
+		}
+		else if (Result.bSuccess)
 		{
 			UE_LOG(LogHotUpdateCommandlet, Log, TEXT("基础版本构建成功!"));
 			UE_LOG(LogHotUpdateCommandlet, Log, TEXT("  输出目录: %s"), *Result.OutputDirectory);

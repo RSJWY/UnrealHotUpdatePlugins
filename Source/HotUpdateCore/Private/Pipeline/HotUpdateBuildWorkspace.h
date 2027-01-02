@@ -16,6 +16,8 @@ public:
 	void Release(TArray<FHotUpdateDiagnostic>& Diagnostics);
 
 private:
+	bool OwnsWork() const;
+	struct FDirectoryHandle;
 	struct FLock;
 	struct FSharedFile
 	{
@@ -26,6 +28,7 @@ private:
 
 	FString Project;
 	FString Work;
+	TUniquePtr<FDirectoryHandle> WorkHandle;
 	TArray<TUniquePtr<FLock>> Locks;
 	TArray<FSharedFile> Published;
 };

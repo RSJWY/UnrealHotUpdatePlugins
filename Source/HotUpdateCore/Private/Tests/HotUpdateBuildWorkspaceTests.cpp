@@ -261,6 +261,98 @@ bool FHotUpdatePipelineBusy::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHotUpdatePipelineWorkspaceOwnership, "HotUpdate.Core.Pipeline.WorkspaceOwnership",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::EngineFilter)
+
+bool FHotUpdatePipelineWorkspaceOwnership::RunTest(const FString&)
+{
+	using namespace HotUpdateWorkspaceTests;
+	FRoot Temp;
+	if (!TestTrue(TEXT("独立临时根"), Temp.bOwned)) return false;
+	std::error_code Error;
+	const FString A = Temp.Root / TEXT("A");
+	const FString B = Temp.Root / TEXT("B");
+	if (!TestTrue(TEXT("独占创建两个项目"), fs::create_directory(Native(A), Error)
+		&& fs::create_directory(Native(B), Error))) return false;
+
+	// 同一把锁在本轮只取一次，但其他请求无论以项目还是输出名义申请都应被拒绝。
+	{
+		const auto Same = Request(B / TEXT("../A/"));
+		FProbe Owner;
+		FHotUpdateBuildPipeline Holder(Same, MakeShared<FTool>(), EMode::Build, Owner.Hooks(), A);
+		if (TestTrue(TEXT("项目与输出规范路径相同，不与自己冲突"), Holder.Advance() && Owner.bOwnedWork))
+		{
+			for (const bool bProject : { true, false })
+			{
+				FProbe Other;
+				const auto Input = Request(bProject ? Temp.Root / TEXT("Separate") : A);
+				const auto Busy = FHotUpdateBuildPipeline(Input, MakeShared<FTool>(), EMode::Build,
+					Other.Hooks(), bProject ? A : B).Run();
+				const FName Lock = bProject ? TEXT("ProjectLock") : TEXT("OutputLock");
+				TestTrue(*Lock.ToString(), Busy.Status == EStatus::Blocked && Other.Steps == 0 && Other.Completed == 1
+					&& Busy.Diagnostics.Num() == 1 && Busy.Diagnostics[0].Code == TEXT("Busy") && Busy.Diagnostics[0].Step == Lock
+					&& Owner.Steps == 1 && Owner.Completed == 0 && !Holder.GetCancellation().IsCancellationRequested());
+			}
+			const auto Done = Holder.Run();
+			TestTrue(TEXT("原请求独立完成并释放"), Done.Status == EStatus::Succeeded && Done.IsNormalExit()
+				&& Owner.Completed == 1 && Owner.Released());
+			CheckRetry(*this, Same, A, Done.RunId, Owner.Work);
+		}
+	}
+
+	// 独立于上面的同键场景。首步后换掉目录实体，原路径下的文件连同标记都与原件相同。
+	FProbe Trace;
+	auto Hooks = Trace.Hooks();
+	Hooks.Execute = [&](const FHotUpdateBuildStep& Step, FHotUpdateBuildContext& Context, const FHotUpdateBuildCancellation&)
+	{
+		Trace.Enter(Step, Context);
+		if (Step.Role != ERole::Analysis) return Pass(Step);
+		FHotUpdateStepResult Failure;
+		TestTrue(TEXT("拒绝经替换目录暂存共享配置并报告原因"),
+			!Context.WriteIntermediate(EFile::BasePackage, TEXT("{}"), Failure.Diagnostics) && !Failure.Diagnostics.IsEmpty());
+		return Failure;
+	};
+	const auto Input = Request(Temp.Root / TEXT("Output"));
+	FHotUpdateBuildPipeline Run(Input, MakeShared<FTool>(), EMode::Build, MoveTemp(Hooks), Temp.Root);
+	const FString Id = Run.GetRunId().ToString(EGuidFormats::Digits);
+	const FString Moved = Temp.Root / (TEXT("Moved-") + Id);
+	FString Marker;
+	if (!TestTrue(TEXT("只移动本轮临时根内已核对 RunId 的工作目录"), Run.Advance() && Trace.bOwnedWork
+		&& FPaths::IsUnderDirectory(Trace.Work, Temp.Root) && FPaths::IsUnderDirectory(Moved, Temp.Root)
+		&& fs::is_directory(fs::symlink_status(Native(Trace.Work), Error))
+		&& fs::symlink_status(Native(Moved), Error).type() == fs::file_type::not_found
+		&& FFileHelper::LoadFileToString(Marker, *(Trace.Work / TEXT(".owner"))) && Marker == Id)) return false;
+	fs::rename(Native(Trace.Work), Native(Moved), Error);
+	if (!TestTrue(TEXT("移走原目录"), !Error)) return false;
+	Temp.Written.Add(Moved / TEXT(".owner"));
+	const FString Payload = TEXT("fixture-") + Id;
+	if (!TestTrue(TEXT("独占创建替换目录和本测夹具"), fs::create_directory(Native(Trace.Work), Error)
+		&& Temp.Save(Moved / TEXT("fixture.txt"), Payload))) return false;
+	for (const TCHAR* Name : { TEXT(".owner"), TEXT("fixture.txt") })
+	{
+		const FString Copy = Trace.Work / Name;
+		if (!TestTrue(TEXT("仅复制到尚不存在的夹具路径"),
+			fs::copy_file(Native(Moved / Name), Native(Copy), Error))) return false;
+		Temp.Written.Add(Copy);
+	}
+
+	const auto Result = Run.Run();
+	TestTrue(TEXT("目录归属变化有清理诊断且只完成一次"), Result.Status == EStatus::Failed && Trace.Completed == 1
+		&& Result.Diagnostics.ContainsByPredicate([&](const FHotUpdateDiagnostic& Item)
+		{
+			return Item.Code == TEXT("WorkspaceCleanupFailed") && Item.ResourceKey == Trace.Work;
+		}));
+	CheckRetry(*this, Input, Temp.Root, Result.RunId, Trace.Work);
+	for (const FString& Dir : { Moved, Trace.Work })
+	{
+		FString Text;
+		TestTrue(TEXT("收尾和重试均保留原目录与替换目录中的标记和夹具"),
+			FFileHelper::LoadFileToString(Text, *(Dir / TEXT(".owner"))) && Text == Id
+			&& FFileHelper::LoadFileToString(Text, *(Dir / TEXT("fixture.txt"))) && Text == Payload);
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHotUpdatePipelineCommitRace, "HotUpdate.Core.Pipeline.CommitRace",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::EngineFilter)
 

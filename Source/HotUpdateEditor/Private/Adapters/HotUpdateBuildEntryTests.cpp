@@ -3,6 +3,7 @@
 #include "Adapters/HotUpdateBuildEntry.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "HotUpdateCustomPackageBuilder.h"
 #include "HotUpdatePatchPackageBuilder.h"
 #include "Misc/AutomationTest.h"
 
@@ -28,6 +29,7 @@ namespace HotUpdateEntryTests
 		FName Failure;
 		int32 Compile = 0, Cook = 0, Register = 0;
 		int32 Notifications = 0;
+		bool bNoOutput = false;
 		FHotUpdatePatchPackageResult Result;
 	};
 
@@ -142,6 +144,61 @@ bool FHotUpdateEntryPanel::RunTest(const FString&)
 			&& Probe->Calls.Num() == 2 && Probe->Progress == Probe->Calls && Probe->Log.Num() == 1);
 		return true;
 	}, [this] { AddError(TEXT("Panel callback timeout")); return true; }, 15.f));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHotUpdateEntryNoChanges, "HotUpdate.Editor.Pipeline.EntryNoChanges",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::EngineFilter)
+
+bool FHotUpdateEntryNoChanges::RunTest(const FString&)
+{
+	using namespace HotUpdateEntryTests;
+	const auto StoppedAtAnalysis = [](const FProbe& Probe, const FTool& Tool)
+	{
+		return Probe.Notifications == 1 && Probe.bNoOutput && Probe.Calls.Num() == 2
+			&& Probe.Calls.Last() == Probe.Failure && Probe.Progress == Probe.Calls && Probe.Log.Num() == 1
+			&& Probe.Compile == 0 && Probe.Cook == 0 && Tool.Containers == 0 && Probe.Register == 0;
+	};
+	{
+		auto Probe = MakeShared<FProbe>();
+		Probe->Failure = TEXT("PlanBase");
+		auto Tool = MakeShared<FTool>();
+		FHotUpdateBuildEntry Entry(Hooks(Probe, Tool));
+		FHotUpdateBaseVersionBuilder Base;
+		Base.OnBuildComplete.AddLambda([Probe](const FHotUpdateBaseVersionBuildResult& Result)
+		{
+			++Probe->Notifications;
+			Probe->bNoOutput = IsInGameThread() && Result.bSuccess && Result.bNoChanges
+				&& Result.ExecutablePath.IsEmpty() && Result.ResourceHashPath.IsEmpty();
+		});
+		FHotUpdateBaseVersionBuildConfig Request;
+		Request.VersionString = TEXT("2.0.0");
+		Request.bSynchronousMode = true;
+		Entry.Base(Base, Request);
+		TestTrue(TEXT("Base NoChanges: normal exit without a registered version"), StoppedAtAnalysis(*Probe, *Tool));
+	}
+
+	auto Probe = MakeShared<FProbe>();
+	Probe->Failure = TEXT("PlanCustom");
+	auto Tool = MakeShared<FTool>();
+	auto Entry = MakeShared<FHotUpdateBuildEntry>(Hooks(Probe, Tool));
+	auto Custom = MakeShared<FHotUpdateCustomPackageBuilder>();
+	Custom->OnComplete.AddLambda([Probe](const FHotUpdateCustomPackageResult& Result)
+	{
+		++Probe->Notifications;
+		Probe->bNoOutput = IsInGameThread() && Result.bSuccess && Result.bNoChanges
+			&& Result.PatchUtocPath.IsEmpty() && Result.ManifestFilePath.IsEmpty();
+	});
+	FHotUpdateCustomPackageConfig Request;
+	Request.PatchVersion = TEXT("2.1.0");
+	Request.NonAssetFilePaths.Add(TEXT("fixture.txt"));
+	Entry->Custom(*Custom, Request);
+	AddCommand(new FUntilCommand([this, Entry, Custom, Probe, Tool, StoppedAtAnalysis]()
+	{
+		if (!Probe->Notifications) return false;
+		TestTrue(TEXT("Custom NoChanges: no package or fallback"), StoppedAtAnalysis(*Probe, *Tool));
+		return true;
+	}, [this] { AddError(TEXT("Custom NoChanges timeout")); return true; }, 15.f));
 	return true;
 }
 #endif

@@ -224,6 +224,9 @@ struct HOTUPDATEEDITOR_API FHotUpdateBaseVersionBuildResult
 	UPROPERTY(BlueprintReadOnly)
 	FString ErrorMessage;
 
+	// 仅供旧委托区分正常退出与真正发布，不持久化。
+	bool bNoChanges = false;
+
 	FHotUpdateBaseVersionBuildResult()
 		: bSuccess(false), Platform(EHotUpdatePlatform::Windows)
 	{
@@ -1244,6 +1247,9 @@ struct HOTUPDATEEDITOR_API FHotUpdateCustomPackageResult
 	/// Manifest 文件路径
 	UPROPERTY(BlueprintReadOnly, Category = "Result")
 	FString ManifestFilePath;
+
+	// 仅供旧委托区分正常退出与真正打包，不持久化。
+	bool bNoChanges = false;
 };
 
 /** 自定义打包完成委托（使用普通委托支持 Slate AddSP 绑定） */

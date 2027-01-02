@@ -462,6 +462,11 @@ void SHotUpdateBaseVersionPanel::OnBuildProgress(const FHotUpdateBaseVersionBuil
 
 void SHotUpdateBaseVersionPanel::OnBuildComplete(const FHotUpdateBaseVersionBuildResult& Result)
 {
+	if (Result.bNoChanges)
+	{
+		HandlePackagingCompleteImpl(Result.bSuccess, Result.OutputDirectory, 0, 0, Result.ErrorMessage, Result.bNoChanges);
+		return;
+	}
 	bIsPackaging = false;
 
 	if (Result.bSuccess)

@@ -777,7 +777,8 @@ bool SHotUpdateCustomPackagingPanel::IsPackagingEnabled() const
 
 void SHotUpdateCustomPackagingPanel::OnPackagingComplete(const FHotUpdateCustomPackageResult& Result)
 {
-	HandlePackagingCompleteImpl(Result.bSuccess, Result.PatchUtocPath, Result.PatchSize, Result.AssetCount, Result.ErrorMessage);
+	HandlePackagingCompleteImpl(Result.bSuccess, Result.PatchUtocPath, Result.PatchSize, Result.AssetCount,
+		Result.ErrorMessage, Result.bNoChanges);
 }
 
 void SHotUpdateCustomPackagingPanel::OnPackagingProgress(const FHotUpdatePackageProgress& Progress)

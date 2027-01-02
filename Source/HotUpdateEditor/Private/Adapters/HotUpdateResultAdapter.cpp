@@ -58,6 +58,7 @@ namespace HotUpdateBuildAdapter
 		}
 		Result.Platform = static_cast<EHotUpdatePlatform>(Outcome.Platform);
 		Result.VersionString = Outcome.TargetVersion;
+		Result.bNoChanges = Result.bSuccess && Outcome.Status == EHotUpdateBuildStatus::NoChanges;
 		Result.ExecutablePath = Outcome.Artifacts.ExecutablePath;
 		Result.OutputDirectory = Outcome.Artifacts.OutputDirectory;
 		Result.ResourceHashPath = Outcome.Artifacts.FileManifestPath;
@@ -111,6 +112,7 @@ namespace HotUpdateBuildAdapter
 	{
 		FHotUpdateCustomPackageResult Result;
 		Result.bSuccess = MapStatus(Outcome, EHotUpdateBuildKind::Custom, Result.ErrorMessage);
+		Result.bNoChanges = Result.bSuccess && Outcome.Status == EHotUpdateBuildStatus::NoChanges;
 		if (Outcome.Kind != EHotUpdateBuildKind::Custom)
 		{
 			return Result;
