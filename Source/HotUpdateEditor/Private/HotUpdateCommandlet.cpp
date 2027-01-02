@@ -66,11 +66,7 @@ int32 UHotUpdateCommandlet::Main(const FString& Params)
 	IAssetRegistry* AssetRegistry = &AssetRegistryModule.Get();
 	AssetRegistry->SearchAllAssets(true);
 
-	// 等待 AssetRegistry 搜索完成
-	while (AssetRegistry->IsLoadingAssets())
-	{
-		FPlatformProcess::Sleep(0.1f);
-	}
+	AssetRegistry->WaitForCompletion();
 
 	UE_LOG(LogHotUpdateCommandlet, Log, TEXT("AssetRegistry 加载完成"));
 
@@ -293,8 +289,10 @@ int32 UHotUpdateCommandlet::ExecuteBasePackage()
 
 	// 捕获构建结果
 	bool bBuildSuccess = false;
-	Builder.OnBuildComplete.AddLambda([&bBuildSuccess](const FHotUpdateBaseVersionBuildResult& Result)
+	int32 CompletionCount = 0;
+	Builder.OnBuildComplete.AddLambda([&bBuildSuccess, &CompletionCount](const FHotUpdateBaseVersionBuildResult& Result)
 	{
+		++CompletionCount;
 		bBuildSuccess = Result.bSuccess;
 		if (Result.bSuccess)
 		{
@@ -314,10 +312,10 @@ int32 UHotUpdateCommandlet::ExecuteBasePackage()
 	// 开始构建
 	Builder.BuildBaseVersion(Config);
 
-	// 等待构建完成
-	while (Builder.IsBuilding())
+	if (Builder.IsBuilding() || CompletionCount != 1)
 	{
-		FPlatformProcess::Sleep(0.5f);
+		UE_LOG(LogHotUpdateCommandlet, Error, TEXT("同步构建未按约定完成: %d 次通知"), CompletionCount);
+		return 1;
 	}
 
 	return bBuildSuccess ? 0 : 1;

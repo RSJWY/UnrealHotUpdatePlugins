@@ -2,6 +2,7 @@
 
 #include "HotUpdateEditor.h"
 #include "CoreGlobals.h"
+#include "Adapters/LegacyBuilds.h"
 #include "HotUpdateEditorStyle.h"
 #include "Widgets/HotUpdateMainWindow.h"
 #include "ToolMenus.h"
@@ -87,6 +88,7 @@ class FHotUpdateEditorModule : public IModuleInterface
 public:
 	virtual void StartupModule() override
 	{
+		FHotUpdateLegacyBuilds::Startup();
 		UE_LOG(LogHotUpdateEditor, Log, TEXT("HotUpdateEditor module started"));
 
 		if (IsRunningCommandlet())
@@ -110,6 +112,7 @@ public:
 
 	virtual void ShutdownModule() override
 	{
+		FHotUpdateLegacyBuilds::Shutdown();
 		if (MenuStartupHandle.IsValid())
 		{
 			UToolMenus::UnRegisterStartupCallback(MenuStartupHandle);

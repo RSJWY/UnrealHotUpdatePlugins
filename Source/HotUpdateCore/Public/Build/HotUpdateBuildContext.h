@@ -5,6 +5,7 @@
 #include "Build/HotUpdateBuildOutcome.h"
 #include "Misc/Guid.h"
 #include "Misc/Optional.h"
+#include "Templates/Function.h"
 #include "Templates/SharedPointer.h"
 
 struct FHotUpdateSourceSnapshot;
@@ -39,4 +40,14 @@ struct FHotUpdateBuildContext
 	TSharedPtr<const FHotUpdatePatchPlan> Plan;
 	TOptional<FHotUpdateContainerToolResult> ToolResult;
 	FHotUpdateBuildArtifacts Artifacts;
+
+	/** 只能在当前步骤内同步调用。Total <= 0 表示忙碌，不推测百分比。 */
+	void ReportProgress(int32 Current, int32 Total, const FString& Message) const
+	{
+		if (ReportItems) ReportItems(Current, Total, Message);
+	}
+
+private:
+	friend class FHotUpdateBuildPipeline;
+	TFunction<void(int32, int32, const FString&)> ReportItems;
 };

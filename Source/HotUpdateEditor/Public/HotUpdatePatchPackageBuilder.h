@@ -38,6 +38,12 @@ public:
 	FOnPatchPackageCompleteDelegate OnComplete;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FHotUpdateLegacyEarlyExit;
+#endif
+	void StartPatchAsync(const FHotUpdatePatchPackageConfig& Config, TFunctionRef<bool(FString&)> Collect);
+	FHotUpdatePatchPackageResult ExecuteBuild();
+
 	/** 合并资产和非资产差异报告 */
 	static FHotUpdateDiffReport MergeDiffReports(
 		const FHotUpdateDiffReport& AssetReport,
@@ -147,6 +153,7 @@ private:
 	/// 进度临界区
 	mutable FCriticalSection ProgressCriticalSection;
 
-	/// 构建任务
-	TFuture<void> BuildTask;
+	friend class FHotUpdateLegacyBuilds;
+	void FlushProgress();
+	bool bProgressDirty = false;
 };

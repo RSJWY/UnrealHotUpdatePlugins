@@ -207,10 +207,7 @@ TArray<FString> FHotUpdatePackageHelper::CollectDependenciesAndFilterEngine(cons
 	{
 		// 强制刷新 AssetRegistry 确保依赖信息完整
 		AssetRegistry->SearchAllAssets(true);
-		while (AssetRegistry->IsLoadingAssets())
-		{
-			FPlatformProcess::Sleep(0.1f);
-		}
+		AssetRegistry->WaitForCompletion();
 
 		TSet<FString> AssetsSet(AssetsToCook);
 		for (const FString& AssetPath : AssetsToCook)

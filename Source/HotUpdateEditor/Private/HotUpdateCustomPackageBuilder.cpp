@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "HotUpdateCustomPackageBuilder.h"
+#include "Adapters/LegacyBuilds.h"
 #include "HotUpdatePackageHelper.h"
 #include "HotUpdateEditor.h"
 #include "HotUpdateUtils.h"
@@ -25,15 +26,13 @@ TArray<FString> FHotUpdateCustomPackageBuilder::ResolveUassetPathsForCook() cons
 
 	for (const FString& UassetFilePath : CurrentConfig.UAssetFilePaths)
 	{
-		FString PackageName = FHotUpdatePackageHelper::FilePathToLongPackageName(UassetFilePath);
-		if (!PackageName.IsEmpty())
+		FString PackageName;
+		if (!FPackageName::TryConvertFilenameToLongPackageName(UassetFilePath, PackageName)
+			|| !FPackageName::IsValidLongPackageName(PackageName))
 		{
-			AssetPathsToCook.Add(PackageName);
+			return {};
 		}
-		else
-		{
-			UE_LOG(LogHotUpdateEditor, Warning, TEXT("ResolveUassetPathsForCook: 无法将 uasset 路径解析为包名: %s"), *UassetFilePath);
-		}
+		AssetPathsToCook.Add(MoveTemp(PackageName));
 	}
 
 	return AssetPathsToCook;
@@ -44,7 +43,6 @@ FHotUpdateCustomPackageResult FHotUpdateCustomPackageBuilder::ExecuteBuild(const
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("ExecuteBuild 开始 (后台线程)"));
 
 	FHotUpdateCustomPackageResult Result;
-	bIsCancelled = false;
 
 	int32 TotalAssetCount = Config.UAssetFilePaths.Num() + Config.NonAssetFilePaths.Num();
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("自定义打包: uasset %d 个, 非资产 %d 个"), Config.UAssetFilePaths.Num(), Config.NonAssetFilePaths.Num());
@@ -53,7 +51,6 @@ FHotUpdateCustomPackageResult FHotUpdateCustomPackageBuilder::ExecuteBuild(const
 	{
 		Result.bSuccess = false;
 		Result.ErrorMessage = TEXT("没有找到可打包的资源");
-		bIsBuilding = false;
 		return Result;
 	}
 
@@ -65,7 +62,6 @@ FHotUpdateCustomPackageResult FHotUpdateCustomPackageBuilder::ExecuteBuild(const
 		{
 			Result.bSuccess = false;
 			Result.ErrorMessage = TEXT("项目编译失败");
-			bIsBuilding = false;
 			return Result;
 		}
 	}
@@ -83,7 +79,6 @@ FHotUpdateCustomPackageResult FHotUpdateCustomPackageBuilder::ExecuteBuild(const
 		{
 			Result.bSuccess = false;
 			Result.ErrorMessage = TEXT("Cook 资源失败");
-			bIsBuilding = false;
 			return Result;
 		}
 	}
@@ -97,22 +92,14 @@ FHotUpdateCustomPackageResult FHotUpdateCustomPackageBuilder::ExecuteBuild(const
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("自定义打包: 输入 uasset %d 个, 非资产 %d 个"), Config.UAssetFilePaths.Num(), Config.NonAssetFilePaths.Num());
 
 	// uasset 文件：磁盘路径转虚拟路径（IoStoreBuilder 需要虚拟路径来查找 Cooked 文件）
-	for (const FString& UassetPath : Config.UAssetFilePaths)
+	for (int32 Index = 0; Index < Config.UAssetFilePaths.Num(); ++Index)
 	{
+		const FString& UassetPath = Config.UAssetFilePaths[Index];
 		if (FPaths::FileExists(*UassetPath))
 		{
-			FString VirtualPath = FHotUpdatePackageHelper::FilePathToLongPackageName(UassetPath);
-			if (!VirtualPath.IsEmpty())
-			{
-				AllVirtualToDisk.Add(VirtualPath, UassetPath);
-				ValidAssetPaths.Add(VirtualPath);
-				UE_LOG(LogHotUpdateEditor, Log, TEXT("自定义打包: uasset 有效: %s -> %s"), *UassetPath, *VirtualPath);
-			}
-			else
-			{
-				UE_LOG(LogHotUpdateEditor, Warning, TEXT("自定义打包: uasset 无法转虚拟路径，使用原始路径: %s"), *UassetPath);
-				ValidAssetPaths.Add(UassetPath);
-			}
+			const FString& VirtualPath = ResolvedPackages[Index];
+			AllVirtualToDisk.Add(VirtualPath, UassetPath);
+			ValidAssetPaths.Add(VirtualPath);
 		}
 		else
 		{
@@ -150,7 +137,6 @@ FHotUpdateCustomPackageResult FHotUpdateCustomPackageBuilder::ExecuteBuild(const
 	{
 		Result.bSuccess = false;
 		Result.ErrorMessage = TEXT("没有找到可打包的资源（Cook 后无有效文件）");
-		bIsBuilding = false;
 		return Result;
 	}
 
@@ -170,7 +156,6 @@ FHotUpdateCustomPackageResult FHotUpdateCustomPackageBuilder::ExecuteBuild(const
 		{
 			Result.bSuccess = false;
 			Result.ErrorMessage = TEXT("构建已取消");
-			bIsBuilding = false;
 			return Result;
 		}
 
@@ -232,7 +217,6 @@ FHotUpdateCustomPackageResult FHotUpdateCustomPackageBuilder::ExecuteBuild(const
 		{
 			Result.bSuccess = false;
 			Result.ErrorMessage = FString::Printf(TEXT("容器创建失败: %s"), *IoStoreResult.ErrorMessage);
-			bIsBuilding = false;
 			return Result;
 		}
 
@@ -245,12 +229,10 @@ FHotUpdateCustomPackageResult FHotUpdateCustomPackageBuilder::ExecuteBuild(const
 	{
 		Result.bSuccess = false;
 		Result.ErrorMessage = TEXT("没有找到可打包的资源");
-		bIsBuilding = false;
 		return Result;
 	}
 
 	Result.bSuccess = true;
-	bIsBuilding = false;
 
 	UpdateProgress(TEXT("完成"), TEXT(""), 1, 1);
 
@@ -264,72 +246,35 @@ void FHotUpdateCustomPackageBuilder::BuildCustomPackageAsync(const FHotUpdateCus
 {
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("BuildCustomPackageAsync 开始调用"));
 
-	if (bIsBuilding)
+	check(IsInGameThread());
+	FHotUpdateCustomPackageResult Error;
+	if (bIsBuilding || !DoesSharedInstanceExist() || !FHotUpdateLegacyBuilds::CanStart())
 	{
-		if (BuildTask.IsValid() && !BuildTask.IsReady())
-		{
-			UE_LOG(LogHotUpdateEditor, Warning, TEXT("已有自定义打包构建任务正在运行，拒绝新的构建请求"));
-			FHotUpdateCustomPackageResult Result;
-			Result.bSuccess = false;
-			Result.ErrorMessage = TEXT("已有构建任务正在进行中");
-			OnComplete.Broadcast(Result);
-			return;
-		}
-		else
-		{
-			UE_LOG(LogHotUpdateEditor, Warning, TEXT("检测到之前的构建异常终止，正在重置构建状态"));
-			bIsBuilding = false;
-			bIsCancelled = false;
-		}
+		Error.ErrorMessage = bIsBuilding ? TEXT("已有构建任务正在进行中") : TEXT("无法启动异步构建");
+		OnComplete.Broadcast(Error);
+		return;
 	}
-
 	bIsBuilding = true;
 	bIsCancelled = false;
 	CurrentConfig = Config;
-
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("CurrentConfig.UAssetFilePaths 数量: %d, NonAssetFilePaths 数量: %d"),
-		CurrentConfig.UAssetFilePaths.Num(), CurrentConfig.NonAssetFilePaths.Num());
-
-	// 在 GameThread 将 uasset 磁盘路径反向解析为 UE 包名（供 Cook 使用）
-	TArray<FString> AssetPathsToCook = ResolveUassetPathsForCook();
-
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("GameThread 解析到 %d 个 Cook 路径"), AssetPathsToCook.Num());
-
-	if (AssetPathsToCook.Num() == 0 && CurrentConfig.NonAssetFilePaths.Num() == 0)
+	CurrentConfig.bSynchronousMode = false;
+	ResolvedPackages = ResolveUassetPathsForCook();
+	const bool bInvalid = ResolvedPackages.Num() != Config.UAssetFilePaths.Num();
+	if (bInvalid || (ResolvedPackages.IsEmpty() && Config.NonAssetFilePaths.IsEmpty()))
 	{
-		FHotUpdateCustomPackageResult Result;
-		Result.bSuccess = false;
-		Result.ErrorMessage = TEXT("没有找到可打包的资源");
+		Error.ErrorMessage = bInvalid ? TEXT("无法解析选中的资产路径") : TEXT("没有找到可打包的资源");
 		bIsBuilding = false;
-		OnComplete.Broadcast(Result);
+		OnComplete.Broadcast(Error);
 		return;
 	}
-
-	// 主线程收集依赖并过滤引擎资产（AssetRegistry 操作必须在主线程）
-	TArray<FString> AssetsWithDeps = FHotUpdatePackageHelper::CollectDependenciesAndFilterEngine(AssetPathsToCook);
-
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("GameThread 收集依赖后 %d 个资源，启动后台构建"), AssetsWithDeps.Num());
-
-	TWeakPtr<FHotUpdateCustomPackageBuilder> WeakBuilder(AsShared());
-
-	BuildTask = Async(EAsyncExecution::Thread, [WeakBuilder, AssetsWithDeps]()
+	auto AssetsWithDeps = FHotUpdatePackageHelper::CollectDependenciesAndFilterEngine(ResolvedPackages);
+	FHotUpdateLegacyBuilds::Start(AsShared(), [this, Assets = MoveTemp(AssetsWithDeps)]
 	{
-		const TSharedPtr<FHotUpdateCustomPackageBuilder> Builder = WeakBuilder.Pin();
-		if (!Builder.IsValid())
-		{
-			return;
-		}
-
-		FHotUpdateCustomPackageResult Result = Builder->ExecuteBuild(Builder->CurrentConfig, AssetsWithDeps);
-
-		AsyncTask(ENamedThreads::GameThread, [WeakBuilder, Result]()
-		{
-			const TSharedPtr<FHotUpdateCustomPackageBuilder> PinnedBuilder = WeakBuilder.Pin();
-			if (PinnedBuilder.IsValid())
-			{
-				PinnedBuilder->OnComplete.Broadcast(Result);
-			}
-		});
+		return ExecuteBuild(CurrentConfig, Assets);
+	}, [this](FHotUpdateCustomPackageResult Result)
+	{
+		bIsBuilding = false;
+		OnComplete.Broadcast(Result);
 	});
 }
 
@@ -346,19 +291,23 @@ FHotUpdatePackageProgress FHotUpdateCustomPackageBuilder::GetCurrentProgress() c
 
 void FHotUpdateCustomPackageBuilder::UpdateProgress(const FString& Stage, const FString& CurrentFile, int32 ProcessedFiles, int32 TotalFiles)
 {
-	FHotUpdatePackageProgress ProgressCopy;
 	{
 		FScopeLock Lock(&ProgressCriticalSection);
 		HotUpdateProgressHelper::UpdateProgressData(CurrentProgress, Stage, CurrentFile, ProcessedFiles, TotalFiles);
-		ProgressCopy = CurrentProgress;
+		bProgressDirty = true;
 	}
+	if (IsInGameThread()) FlushProgress();
+}
 
-	if (CurrentConfig.bSynchronousMode)
+void FHotUpdateCustomPackageBuilder::FlushProgress()
+{
+	check(IsInGameThread());
+	FHotUpdatePackageProgress Copy;
 	{
-		HotUpdateProgressHelper::BroadcastProgressSync(ProgressCopy, OnProgress);
+		FScopeLock Lock(&ProgressCriticalSection);
+		if (!bProgressDirty) return;
+		Copy = CurrentProgress;
+		bProgressDirty = false;
 	}
-	else
-	{
-		HotUpdateProgressHelper::BroadcastProgressAsync(ProgressCopy, OnProgress);
-	}
+	OnProgress.Broadcast(Copy);
 }

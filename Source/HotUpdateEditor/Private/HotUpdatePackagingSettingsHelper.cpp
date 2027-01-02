@@ -29,10 +29,7 @@ FHotUpdatePackagingSettingsResult FHotUpdatePackagingSettingsHelper::ParsePackag
 
 	// 强制刷新 AssetRegistry
 	AssetRegistry->SearchAllAssets(true);
-	while (AssetRegistry->IsLoadingAssets())
-	{
-		FPlatformProcess::Sleep(0.1f);
-	}
+	AssetRegistry->WaitForCompletion();
 	
 	// 1. 收集 MapsToCook 中的地图
 	TArray<FString> MapPaths = CollectMapsToCook(Settings);

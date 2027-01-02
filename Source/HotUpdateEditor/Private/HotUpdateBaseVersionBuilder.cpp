@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "HotUpdateBaseVersionBuilder.h"
+#include "Adapters/LegacyBuilds.h"
 #include "HotUpdatePackageHelper.h"
 #include "Core/HotUpdateFileUtils.h"
 #include "Core/HotUpdateIntegrity.h"
@@ -61,25 +62,18 @@ FString FHotUpdateBaseVersionBuilder::GetDefaultOutputDirectory()
 void FHotUpdateBaseVersionBuilder::BuildBaseVersion(const FHotUpdateBaseVersionBuildConfig& Config)
 {
 	
-	// 检查是否有正在运行的构建任务
-	// 如果 bIsBuilding 为 true 但 BuildTask 已经完成，说明之前的构建异常终止，需要重置状态
-	if (bIsBuilding)
+	check(IsInGameThread());
+	if (bIsBuilding || (!Config.bSynchronousMode && (!DoesSharedInstanceExist() || !FHotUpdateLegacyBuilds::CanStart())))
 	{
-		if (BuildTask.IsValid() && !BuildTask.IsReady())
-		{
-			// 任务仍在运行
-			UE_LOG(LogHotUpdateEditor, Warning, TEXT("已有构建任务正在运行"));
-			return;
-		}
-		else
-		{
-			// 之前的构建异常终止，重置状态
-			UE_LOG(LogHotUpdateEditor, Warning, TEXT("检测到之前的构建异常终止，正在重置构建状态"));
-			bIsBuilding = false;
-			bIsCancelled = false;
-		}
+		OnBuildComplete.Broadcast(MakeErrorResult(bIsBuilding ? TEXT("已有构建任务正在运行") : TEXT("无法启动异步构建")));
+		return;
 	}
-
+	bIsBuilding = true;
+	bIsCancelled = false;
+	CachedChunkMapping.Reset();
+	CachedChunkDefinitions.Reset();
+	CachedWhitelistAssetPaths.Reset();
+	CachedNonAssetChunkMapping.Reset();
 	CurrentConfig = Config;
 	FString VersionError;
 	if (!HotUpdateUtils::ApplyProjectVersion(Config.VersionString, VersionError))
@@ -105,15 +99,14 @@ void FHotUpdateBaseVersionBuilder::BuildBaseVersion(const FHotUpdateBaseVersionB
 				FHotUpdateBaseVersionBuildResult Result;
 				Result.bSuccess = false;
 				Result.ErrorMessage = TEXT("白名单目录配置包含无效数据");
-				OnBuildComplete.Broadcast(Result);
+				BroadcastBuildResult(Result);
 				return;
 			}
 		}
 	}
 
-	bIsBuilding = true;
-	bIsCancelled = false;
-	
+	bUseIoStore = GetDefault<UProjectPackagingSettings>()->bUseIoStore;
+
 	// 在游戏线程预收集资源数据
 	if (CurrentConfig.MinimalPackageConfig.bEnableMinimalPackage)
 	{
@@ -126,10 +119,7 @@ void FHotUpdateBaseVersionBuilder::BuildBaseVersion(const FHotUpdateBaseVersionB
 		if (AssetRegistry->IsLoadingAssets())
 		{
 			AssetRegistry->SearchAllAssets(true);
-			while (AssetRegistry->IsLoadingAssets())
-			{
-				FPlatformProcess::Sleep(0.1f);
-			}
+			AssetRegistry->WaitForCompletion();
 		}
 
 		// 1. 收集白名单目录下的资产及其引用者
@@ -159,6 +149,11 @@ void FHotUpdateBaseVersionBuilder::BuildBaseVersion(const FHotUpdateBaseVersionB
 
 		// 2. 收集所有资源（包含依赖）
 		FHotUpdatePackagingSettingsResult PackagingResult = FHotUpdatePackagingSettingsHelper::ParsePackagingSettings(true);
+		if (!PackagingResult.Errors.IsEmpty())
+		{
+			BroadcastBuildResult(MakeErrorResult(FString::Join(PackagingResult.Errors, TEXT("\n"))));
+			return;
+		}
 		TArray<FString> AllAssetPaths = PackagingResult.AssetPaths;
 
 		// 3. 拆分首包资源（白名单+引擎）和热更资源
@@ -197,20 +192,14 @@ void FHotUpdateBaseVersionBuilder::BuildBaseVersion(const FHotUpdateBaseVersionB
 		UE_LOG(LogHotUpdateEditor, Log, TEXT("预收集完成，首包资源: %d 个，热更资源: %d 个，Staged 文件: %d 个"), WhitelistAssetPaths.Num(), PatchAssetPaths.Num(), PackagingResult.NonAssetPaths.Num());
 	}
 
+	if (CurrentConfig.MinimalPackageConfig.bEnableMinimalPackage) PreComputeChunkMapping();
 	if (CurrentConfig.bSynchronousMode)
 	{
-		ExecuteBuildInternal();
+		FinishBuild(ExecuteBuildInternal());
+		return;
 	}
-	else
-	{
-		// 在后台线程执行构建（编辑器模式）
-		BuildTask = Async(EAsyncExecution::Thread, [WeakThis = TWeakPtr<FHotUpdateBaseVersionBuilder>(AsShared())]()
-		{
-			TSharedPtr<FHotUpdateBaseVersionBuilder> StrongThis = WeakThis.Pin();
-			if (!StrongThis.IsValid()) return;
-			StrongThis->ExecuteBuildInternal();
-		});
-	}
+	FHotUpdateLegacyBuilds::Start(AsShared(), [this] { return ExecuteBuildInternal(); },
+		[this](FHotUpdateBaseVersionBuildResult Result) { FinishBuild(MoveTemp(Result)); });
 }
 
 void FHotUpdateBaseVersionBuilder::CancelBuild()
@@ -218,12 +207,8 @@ void FHotUpdateBaseVersionBuilder::CancelBuild()
 	bIsCancelled = true;
 }
 
-void FHotUpdateBaseVersionBuilder::ExecuteBuildInternal()
+FHotUpdateBaseVersionBuildResult FHotUpdateBaseVersionBuilder::ExecuteBuildInternal()
 {
-	// 清空上次构建的缓存
-	CachedChunkMapping.Empty();
-	CachedChunkDefinitions.Empty();
-
 	FHotUpdateBaseVersionBuildResult Result;
 	Result.VersionString = CurrentConfig.VersionString;
 	Result.Platform = CurrentConfig.Platform;
@@ -263,24 +248,18 @@ void FHotUpdateBaseVersionBuilder::ExecuteBuildInternal()
 	IFileManager::Get().MakeDirectory(*FPaths::GetPath(IdentityPath), true);
 	if (!FFileHelper::SaveStringToFile(IdentityJson, *IdentityPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
 	{
-		bIsBuilding = false;
-		BroadcastBuildResult(MakeErrorResult(TEXT("无法生成首包身份信息")));
-		return;
+		return MakeErrorResult(TEXT("无法生成首包身份信息"));
 	}
 	// Isolate consecutive builds from stripped containers left by an earlier package.
 	const FString ReleasePaks = FHotUpdateVersionManager::GetVersionDir(CurrentConfig.VersionString, CurrentConfig.Platform, CurrentConfig.AndroidTextureFormat) / TEXT("Paks");
 	if (IFileManager::Get().DirectoryExists(*ReleasePaks) && !IFileManager::Get().DeleteDirectory(*ReleasePaks, false, true))
 	{
-		bIsBuilding = false;
-		BroadcastBuildResult(MakeErrorResult(TEXT("无法清理上次构建的热更容器")));
-		return;
+		return MakeErrorResult(TEXT("无法清理上次构建的热更容器"));
 	}
 
 	// 2. 写入最小包配置
 	if (CurrentConfig.MinimalPackageConfig.bEnableMinimalPackage)
 	{
-		// 预计算非白名单资源的 Chunk 分配
-		PreComputeChunkMapping();
 		// 写入完整配置（包含 ChunkMapping）
 		WriteMinimalPackageConfig();
 	}
@@ -303,16 +282,12 @@ void FHotUpdateBaseVersionBuilder::ExecuteBuildInternal()
 
 	if (bIsCancelled)
 	{
-		bIsBuilding = false;
-		BroadcastBuildResult(MakeErrorResult(TEXT("构建已取消")));
-		return;
+		return MakeErrorResult(TEXT("构建已取消"));
 	}
 
 	if (!bPackageSuccess)
 	{
-		bIsBuilding = false;
-		BroadcastBuildResult(MakeErrorResult(FString::Printf(TEXT("项目打包失败: %s"), *ErrorMsg)));
-		return;
+		return MakeErrorResult(FString::Printf(TEXT("项目打包失败: %s"), *ErrorMsg));
 	}
 
 	// 4. 检查输出
@@ -320,9 +295,7 @@ void FHotUpdateBaseVersionBuilder::ExecuteBuildInternal()
 
 	if (!CheckBuildOutput(OutputDir, Result.ExecutablePath))
 	{
-		bIsBuilding = false;
-		BroadcastBuildResult(MakeErrorResult(TEXT("未找到构建输出文件")));
-		return;
+		return MakeErrorResult(TEXT("未找到构建输出文件"));
 	}
 
 	if (CurrentConfig.Platform == EHotUpdatePlatform::Windows)
@@ -333,47 +306,27 @@ void FHotUpdateBaseVersionBuilder::ExecuteBuildInternal()
 		if (PlatformDir.IsEmpty() || !IPlatformFile::GetPlatformPhysical().DirectoryExists(*PackagedProjectDir)
 			|| !UHotUpdateSettings::WritePackagedIni(PackagedProjectDir))
 		{
-			bIsBuilding = false;
-			BroadcastBuildResult(MakeErrorResult(FString::Printf(TEXT("无法写入首包运行时配置: %s"),
-				*(PackagedProjectDir / TEXT("HotUpdate/HotUpdate.ini")))));
-			return;
+			return MakeErrorResult(FString::Printf(TEXT("无法写入首包运行时配置: %s"),
+				*(PackagedProjectDir / TEXT("HotUpdate/HotUpdate.ini"))));
 		}
 	}
 
-	// 5. 保存资源 Hash 清单
+	return Result;
+}
+
+void FHotUpdateBaseVersionBuilder::FinishBuild(FHotUpdateBaseVersionBuildResult Result)
+{
+	check(IsInGameThread());
+	if (!Result.ErrorMessage.IsEmpty() || bIsCancelled)
+	{
+		BroadcastBuildResult(Result.ErrorMessage.IsEmpty() ? MakeErrorResult(TEXT("构建已取消")) : Result);
+		return;
+	}
 	UpdateProgress(TEXT("保存资源清单"), 0.9f, TEXT("正在保存资源Hash清单..."));
-
-	if (CurrentConfig.bSynchronousMode)
+	if (!SaveResourceHashesInGameThread())
 	{
-		if (!SaveResourceHashesInGameThread())
-		{
-			bIsBuilding = false;
-			BroadcastBuildResult(MakeErrorResult(TEXT("发布清单生成失败")));
-			return;
-		}
-	}
-	else
-	{
-		TPromise<bool> SaveResultPromise;
-		AsyncTask(ENamedThreads::GameThread, [WeakThis = TWeakPtr<FHotUpdateBaseVersionBuilder>(AsShared()), &SaveResultPromise]()
-		{
-			TSharedPtr<FHotUpdateBaseVersionBuilder> StrongThis = WeakThis.Pin();
-			if (!StrongThis.IsValid())
-			{
-				SaveResultPromise.SetValue(false);
-				return;
-			}
-			bool bSuccess = StrongThis->SaveResourceHashesInGameThread();
-			SaveResultPromise.SetValue(bSuccess);
-		});
-		TFuture<bool> SaveFuture = SaveResultPromise.GetFuture();
-		SaveFuture.Wait();
-		if (!SaveFuture.IsReady() || !SaveFuture.Get())
-		{
-			bIsBuilding = false;
-			BroadcastBuildResult(MakeErrorResult(TEXT("发布清单生成失败")));
-			return;
-		}
+		BroadcastBuildResult(MakeErrorResult(TEXT("发布清单生成失败")));
+		return;
 	}
 
 	// 6. 完成
@@ -383,8 +336,6 @@ void FHotUpdateBaseVersionBuilder::ExecuteBuildInternal()
 	Result.ResourceHashPath = FPaths::Combine(
 		FHotUpdateVersionManager::GetVersionDir(CurrentConfig.VersionString, CurrentConfig.Platform, CurrentConfig.AndroidTextureFormat),
 		TEXT("filemanifest.json"));
-
-	bIsBuilding = false;
 
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("基础版本构建成功:%s"), *Result.ExecutablePath);
 
@@ -459,7 +410,7 @@ FString FHotUpdateBaseVersionBuilder::GenerateUATCommand()
 	Params += TEXT(" -stage");
 	Params += TEXT(" -archive");
 	Params += TEXT(" -pak");
-	Params += GetDefault<UProjectPackagingSettings>()->bUseIoStore ? TEXT(" -iostore") : TEXT(" -skipiostore");
+	Params += bUseIoStore ? TEXT(" -iostore") : TEXT(" -skipiostore");
 
 	// 最小包模式：启用 Chunk 分离，由 StripExtraPakChunks.Automation.cs 后处理
 	if (CurrentConfig.MinimalPackageConfig.bEnableMinimalPackage &&
@@ -1248,7 +1199,7 @@ bool FHotUpdateBaseVersionBuilder::BuildManifestJson(
 	OutVersionObject->SetStringField(TEXT("platform"), HotUpdateUtils::GetPlatformString(CurrentConfig.Platform));
 	OutVersionObject->SetNumberField(TEXT("timestamp"), FDateTime::Now().ToUnixTimestamp());
 	OutVersionObject->SetStringField(TEXT("assetFormat"),
-		GetDefault<UProjectPackagingSettings>()->bUseIoStore ? TEXT("iostore") : TEXT("pak"));
+		bUseIoStore ? TEXT("iostore") : TEXT("pak"));
 
 	RootObject->SetObjectField(TEXT("version"), OutVersionObject);
 
@@ -1371,31 +1322,21 @@ void FHotUpdateBaseVersionBuilder::UpdateProgress(const FString& Stage, float Pe
 	Progress.ProgressPercent = Percent;
 	Progress.StatusMessage = Message;
 
-	if (CurrentConfig.bSynchronousMode)
+	if (IsInGameThread())
 	{
 		OnBuildProgress.Broadcast(Progress);
+		return;
 	}
-	else
-	{
-		HotUpdateProgressHelper::BroadcastBaseBuildProgressAsync(Progress, OnBuildProgress);
-	}
+	FScopeLock Lock(&ProgressCriticalSection);
+	CurrentProgress = MoveTemp(Progress);
+	bProgressDirty = true;
 }
 
 void FHotUpdateBaseVersionBuilder::BroadcastBuildResult(const FHotUpdateBaseVersionBuildResult& Result)
 {
-	if (CurrentConfig.bSynchronousMode)
-	{
-		OnBuildComplete.Broadcast(Result);
-	}
-	else
-	{
-		AsyncTask(ENamedThreads::GameThread, [WeakThis = TWeakPtr<FHotUpdateBaseVersionBuilder>(AsShared()), Result]()
-		{
-			TSharedPtr<FHotUpdateBaseVersionBuilder> StrongThis = WeakThis.Pin();
-			if (!StrongThis.IsValid()) return;
-			StrongThis->OnBuildComplete.Broadcast(Result);
-		});
-	}
+	check(IsInGameThread());
+	bIsBuilding = false;
+	OnBuildComplete.Broadcast(Result);
 }
 
 FHotUpdateBaseVersionBuildResult FHotUpdateBaseVersionBuilder::MakeErrorResult(const FString& ErrorMessage)
@@ -1406,4 +1347,15 @@ FHotUpdateBaseVersionBuildResult FHotUpdateBaseVersionBuilder::MakeErrorResult(c
 	return Result;
 }
 
-
+void FHotUpdateBaseVersionBuilder::FlushProgress()
+{
+	check(IsInGameThread());
+	FHotUpdateBaseVersionBuildProgress Copy;
+	{
+		FScopeLock Lock(&ProgressCriticalSection);
+		if (!bProgressDirty) return;
+		Copy = CurrentProgress;
+		bProgressDirty = false;
+	}
+	OnBuildProgress.Broadcast(Copy);
+}

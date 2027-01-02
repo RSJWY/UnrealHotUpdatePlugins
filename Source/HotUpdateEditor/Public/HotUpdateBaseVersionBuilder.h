@@ -127,7 +127,8 @@ private:
 	/**
 	 * 执行构建
 	 */
-	void ExecuteBuildInternal();
+	FHotUpdateBaseVersionBuildResult ExecuteBuildInternal();
+	void FinishBuild(FHotUpdateBaseVersionBuildResult Result);
 
 	/**
 	 * 写入最小包配置到临时文件，供 UAT 打包时读取
@@ -214,7 +215,7 @@ private:
 	void UpdateProgress(const FString& Stage, float Percent, const FString& Message);
 
 	/**
-	 * 广播构建结果（根据同步/异步模式选择直接广播或调度到游戏线程）
+	 * 在游戏线程释放占用并广播结果
 	 */
 	void BroadcastBuildResult(const FHotUpdateBaseVersionBuildResult& Result);
 
@@ -233,8 +234,12 @@ private:
 	/// 是否已取消
 	std::atomic<bool> bIsCancelled;
 
-	/// 构建任务
-	TFuture<void> BuildTask;
+	friend class FHotUpdateLegacyBuilds;
+	void FlushProgress();
+	bool bProgressDirty = false;
+	FCriticalSection ProgressCriticalSection;
+	FHotUpdateBaseVersionBuildProgress CurrentProgress;
+	bool bUseIoStore = false;
 
 	/// 缓存的 Chunk 映射（PackageName -> ChunkId），由 PreComputeChunkMapping 填充
 	TMap<FString, int32> CachedChunkMapping;

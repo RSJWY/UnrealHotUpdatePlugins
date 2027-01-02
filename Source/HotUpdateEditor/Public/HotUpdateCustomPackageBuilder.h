@@ -58,6 +58,8 @@ private:
 	/** 进度临界区 */
 	mutable FCriticalSection ProgressCriticalSection;
 
-	/** 异步任务 */
-	TFuture<void> BuildTask;
+	friend class FHotUpdateLegacyBuilds;
+	void FlushProgress();
+	bool bProgressDirty = false;
+	TArray<FString> ResolvedPackages;
 };

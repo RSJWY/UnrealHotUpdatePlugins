@@ -3,6 +3,7 @@
 #include "Build/HotUpdateBuildPipeline.h"
 
 #include "HAL/PlatformTime.h"
+#include "Math/UnrealMathUtility.h"
 #include "Templates/UnrealTemplate.h"
 
 namespace HotUpdatePipeline
@@ -146,8 +147,22 @@ bool FHotUpdateBuildPipeline::Advance()
 		return Finish(EStatus::Cancelled);
 	}
 
+	if (Hooks.OnProgress)
+	{
+		Context.ReportItems = [this, Step, bCommit, Last = 0, Count = 0](int32 Current, int32 Total,
+			const FString& Message) mutable
+		{
+			// 第一个有效总量固定本阶段的刻度；迟到的旧计数不能让进度倒退。
+			if (Count == 0 && Total > 0) Count = Total;
+			if (Count > 0 && (Total != Count || Current < Last)) return;
+			Last = FMath::Clamp(Current, 0, Count);
+			Hooks.OnProgress({ Context.RunId, Step->StepId, Last, Count,
+				Message.IsEmpty() ? Step->StepId.ToString() : Message, !bCommit, true });
+		};
+	}
 	const double Start = FPlatformTime::Seconds();
 	FHotUpdateStepResult Result = Hooks.Execute(*Step, Context, Cancellation);
+	Context.ReportItems = nullptr;
 	Outcome.StepDurations.Add(Step->StepId, FTimespan::FromSeconds(FPlatformTime::Seconds() - Start));
 	bool bError = false;
 	for (auto& Diagnostic : Result.Diagnostics)

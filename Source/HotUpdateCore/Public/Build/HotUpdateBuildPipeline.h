@@ -38,6 +38,8 @@ struct FHotUpdateBuildProgress
 	int32 Total = 0;
 	FString Message;
 	bool bCanCancel = false;
+	// false：04-A 的步骤序号/步骤数；true：阶段内的项数，Total == 0 只显示忙碌。
+	bool bStepItems = false;
 };
 
 /** 可复制到观察者和长操作。只有此句柄允许与执行线程并发使用。 */
@@ -60,8 +62,9 @@ private:
 struct FHotUpdatePipelineCallbacks
 {
 	// 步骤只同步返回本步结果，不能持有上下文引用或通知整轮完成。
-	TFunction<FHotUpdateStepResult(const FHotUpdateBuildStep&, FHotUpdateBuildContext&,
-		const FHotUpdateBuildCancellation&)> Execute;
+	using FExecute = TFunction<FHotUpdateStepResult(const FHotUpdateBuildStep&, FHotUpdateBuildContext&,
+		const FHotUpdateBuildCancellation&)>;
+	FExecute Execute;
 	TFunction<void(FHotUpdateBuildProgress)> OnProgress;
 	TFunction<void(const FHotUpdateBuildOutcome&)> OnComplete;
 };
@@ -88,6 +91,7 @@ public:
 	FHotUpdateBuildOutcome Run();
 
 private:
+	friend class FHotUpdateBuildService;
 	bool Finish(EHotUpdateBuildStatus Status);
 	bool Fail(FName Code, const TCHAR* Message);
 

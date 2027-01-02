@@ -1,6 +1,7 @@
 // Copyright czm. All Rights Reserved.
 
 #include "HotUpdatePatchPackageBuilder.h"
+#include "Adapters/LegacyBuilds.h"
 #include "HotUpdatePackageHelper.h"
 #include "HotUpdateAssetFilter.h"
 #include "HotUpdateUtils.h"
@@ -30,31 +31,37 @@ FHotUpdatePatchPackageResult FHotUpdatePatchPackageBuilder::BuildPatchPackage(co
 {
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("BuildPatchPackage (同步) 开始调用"));
 
+	check(IsInGameThread());
+	if (bIsBuilding) return MakeErrorResult(TEXT("已有构建任务正在进行中"));
 	CurrentConfig = Config;
+	CurrentConfig.bSynchronousMode = true;
 	bIsBuilding = true;
 	bIsCancelled = false;
-	CurrentResult = FHotUpdatePatchPackageResult();
+	auto Result = ExecuteBuild();
+	bIsBuilding = false;
+	return Result;
+}
 
+FHotUpdatePatchPackageResult FHotUpdatePatchPackageBuilder::ExecuteBuild()
+{
+	CurrentResult = FHotUpdatePatchPackageResult();
 	FPatchBuildContext Ctx;
 
 	// 阶段1: 验证并读取基线、编译、Cook
 	if (!PrepareBuild(Ctx))
 	{
-		bIsBuilding = false;
 		return CurrentResult;
 	}
 
 	// 阶段2: 收集资源、计算差异、增量 Cook
 	if (!ComputeChanges(Ctx))
 	{
-		bIsBuilding = false;
 		return CurrentResult;
 	}
 
 	// 阶段3: 确定输出目录、创建 Patch 容器
 	if (!CreatePatchContainer(Ctx))
 	{
-		bIsBuilding = false;
 		return CurrentResult;
 	}
 
@@ -62,11 +69,9 @@ FHotUpdatePatchPackageResult FHotUpdatePatchPackageBuilder::BuildPatchPackage(co
 	FHotUpdatePatchPackageResult Result;
 	if (!BuildAndRegisterManifest(Ctx, Result))
 	{
-		bIsBuilding = false;
 		return CurrentResult;
 	}
 
-	bIsBuilding = false;
 	UpdateProgress(TEXT("完成"), TEXT(""), 1, 1);
 
 	return Result;
@@ -74,71 +79,35 @@ FHotUpdatePatchPackageResult FHotUpdatePatchPackageBuilder::BuildPatchPackage(co
 
 void FHotUpdatePatchPackageBuilder::BuildPatchPackageAsync(const FHotUpdatePatchPackageConfig& Config)
 {
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("BuildPatchPackageAsync 开始调用"));
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("  bIsBuilding: %s"), bIsBuilding ? TEXT("true") : TEXT("false"));
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("  BuildTask.IsValid(): %s"), BuildTask.IsValid() ? TEXT("true") : TEXT("false"));
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("  BuildTask.IsReady(): %s"), BuildTask.IsReady() ? TEXT("true") : TEXT("false"));
+	StartPatchAsync(Config, [this](FString& Error) { return CollectAssets(Error); });
+}
 
-	// 检查是否有正在运行的构建任务
-	if (bIsBuilding)
+void FHotUpdatePatchPackageBuilder::StartPatchAsync(const FHotUpdatePatchPackageConfig& Config,
+	TFunctionRef<bool(FString&)> Collect)
+{
+	check(IsInGameThread());
+	if (bIsBuilding || !DoesSharedInstanceExist() || !FHotUpdateLegacyBuilds::CanStart())
 	{
-		if (BuildTask.IsValid() && !BuildTask.IsReady())
-		{
-			// 任务仍在运行
-			UE_LOG(LogHotUpdateEditor, Warning, TEXT("已有更新包构建任务正在运行，拒绝新的构建请求"));
-			FHotUpdatePatchPackageResult Result;
-			Result.bSuccess = false;
-			Result.ErrorMessage = TEXT("已有构建任务正在进行中");
-			OnComplete.Broadcast(Result);
-			return;
-		}
-		else
-		{
-			// 之前的构建异常终止，重置状态
-			UE_LOG(LogHotUpdateEditor, Warning, TEXT("检测到之前的构建异常终止，正在重置构建状态"));
-			bIsBuilding = false;
-			bIsCancelled = false;
-		}
-	}
-
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("开始新的更新包构建任务，版本: %s，基础版本: %s"), *CurrentConfig.PatchVersion, *CurrentConfig.BaseVersion);
-
-	bIsBuilding = true;
-	bIsCancelled = false;
-
-	CurrentConfig = Config;
-
-	// 始终从打包配置读取资源路径
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("在游戏线程预收集打包设置中的资源..."));
-	FString ErrorMessage;
-	if (!CollectAssets(ErrorMessage))
-	{
-		bIsBuilding = false;
-		UE_LOG(LogHotUpdateEditor, Warning, TEXT("CollectAssets : %s"), *ErrorMessage);
+		OnComplete.Broadcast(MakeErrorResult(bIsBuilding ? TEXT("已有构建任务正在进行中") : TEXT("无法启动异步构建")));
 		return;
 	}
-
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("预收集完成（含依赖），共 %d 个资源, %d 个非资源文件"), CurrentConfig.AssetPaths.Num(), CurrentConfig.NonAssetPaths.Num());
-
-	TWeakPtr<FHotUpdatePatchPackageBuilder> WeakBuilder(AsShared());
-	BuildTask = Async(EAsyncExecution::Thread, [WeakBuilder](){
-		TSharedPtr<FHotUpdatePatchPackageBuilder> Builder = WeakBuilder.Pin();
-		if (!Builder.IsValid())
+	bIsBuilding = true;
+	bIsCancelled = false;
+	CurrentConfig = Config;
+	CurrentConfig.bSynchronousMode = false;
+	FString Error;
+	if (!Collect(Error))
+	{
+		bIsBuilding = false;
+		OnComplete.Broadcast(MakeErrorResult(Error));
+		return;
+	}
+	FHotUpdateLegacyBuilds::Start(AsShared(), [this] { return ExecuteBuild(); },
+		[this](FHotUpdatePatchPackageResult Result)
 		{
-			return;
-		}
-
-		FHotUpdatePatchPackageResult Result = Builder->BuildPatchPackage(Builder->CurrentConfig);
-
-		AsyncTask(ENamedThreads::GameThread, [WeakBuilder, Result]()
-		{
-			TSharedPtr<FHotUpdatePatchPackageBuilder> PinnedBuilder = WeakBuilder.Pin();
-			if (PinnedBuilder.IsValid())
-			{
-				PinnedBuilder->OnComplete.Broadcast(Result);
-			}
+			bIsBuilding = false;
+			OnComplete.Broadcast(Result);
 		});
-	});
 }
 
 void FHotUpdatePatchPackageBuilder::CancelBuild()
@@ -460,21 +429,12 @@ void FHotUpdatePatchPackageBuilder::UpdateProgress(
 	int32 ProcessedFiles,
 	int32 TotalFiles)
 {
-	FHotUpdatePackageProgress ProgressCopy;
 	{
 		FScopeLock Lock(&ProgressCriticalSection);
 		HotUpdateProgressHelper::UpdateProgressData(CurrentProgress, Stage, CurrentFile, ProcessedFiles, TotalFiles);
-		ProgressCopy = CurrentProgress;
+		bProgressDirty = true;
 	}
-
-	if (CurrentConfig.bSynchronousMode)
-	{
-		HotUpdateProgressHelper::BroadcastProgressSync(ProgressCopy, OnProgress);
-	}
-	else
-	{
-		HotUpdateProgressHelper::BroadcastProgressAsync(ProgressCopy, OnProgress);
-	}
+	if (IsInGameThread()) FlushProgress();
 }
 
 FHotUpdateDiffReport FHotUpdatePatchPackageBuilder::MergeDiffReports(
@@ -581,7 +541,7 @@ bool FHotUpdatePatchPackageBuilder::ComputeChanges(FPatchBuildContext& Ctx)
 	// 收集当前资源，使用 PrepareBuild 读取的基线
 	UpdateProgress(TEXT("收集资源"), TEXT(""), 0, 0);
 	FString ErrorMessage;
-	if (!CollectAssets(ErrorMessage))
+	if (CurrentConfig.bSynchronousMode && !CollectAssets(ErrorMessage))
 	{
 		CurrentResult = MakeErrorResult(ErrorMessage);
 		return false;
@@ -740,15 +700,7 @@ bool FHotUpdatePatchPackageBuilder::ComputeChanges(FPatchBuildContext& Ctx)
 		}
 
 		// 不在基础 FileManifest 中的资源 = 新增资源
-		TArray<FString> AllPackagingAssetPaths;
-		if (CurrentConfig.AssetPaths.Num() > 0)
-		{
-			AllPackagingAssetPaths = CurrentConfig.AssetPaths;
-		}
-		else
-		{
-			AllPackagingAssetPaths = FHotUpdatePackagingSettingsHelper::ParsePackagingSettings(true).AssetPaths;
-		}
+		const TArray<FString>& AllPackagingAssetPaths = CurrentConfig.AssetPaths;
 
 		TSet<FString> BaseAssetSet;
 		for (const auto& Pair : Ctx.BaseManifestData.AssetHashes)
@@ -1002,4 +954,15 @@ bool FHotUpdatePatchPackageBuilder::CollectSourceFilePaths(
 	return OutAssetSourcePaths.Num() > 0 || OutNonAssetSourcePaths.Num() > 0;
 }
 
-
+void FHotUpdatePatchPackageBuilder::FlushProgress()
+{
+	check(IsInGameThread());
+	FHotUpdatePackageProgress Copy;
+	{
+		FScopeLock Lock(&ProgressCriticalSection);
+		if (!bProgressDirty) return;
+		Copy = CurrentProgress;
+		bProgressDirty = false;
+	}
+	OnProgress.Broadcast(Copy);
+}
