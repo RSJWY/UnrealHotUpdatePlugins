@@ -9,8 +9,10 @@
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/EngineVersion.h"
 #include "Planning/PatchPlan.h"
 #include "Tests/HotUpdatePipelineTestTrace.h"
+#include "Tests/PatchAnalysisFixture.h"
 
 namespace HotUpdateBuildServiceTests
 {
@@ -29,12 +31,33 @@ namespace HotUpdateBuildServiceTests
 	struct FTrace : HotUpdatePipelineEvidence::FStepTrace
 	{
 		bool bCorrectThreads = true;
+		bool bSameRequest = true;
 
 		TArray<FHotUpdateBuildProgress> Events;
 		bool bDeliveredOnGT = true;
 		int32 Completions = 0;
 		FGuid CompletedRun;
+		EStatus CompletedStatus = EStatus::Failed;
 		TArray<FGuid> Notifications;
+
+		bool NotifiedOnce(const FHotUpdateBuildOutcome& Result) const
+		{
+			return Completions == 1 && CompletedRun.IsValid() && CompletedRun == Result.RunId && CompletedStatus == Result.Status;
+		}
+
+		FString ReplaySummary(const FHotUpdateBuildOutcome& Result) const
+		{
+			FString Text = Summary(Result, Completions) + FString::Printf(TEXT(" notifiedRun=%s notifiedStatus=%d frozen=%d"),
+				*CompletedRun.ToString(), int32(CompletedStatus), int32(bSameRequest));
+			if (Result.Kind == EKind::Patch && Result.Plan)
+			{
+				const auto& Plan = *Result.Plan;
+				Text += FString::Printf(TEXT(" InputDigest=%s PlanDigest=%s cook=%s pack=%s ufs=%s"),
+					*Plan.InputDigest, *Plan.PlanDigest, *FString::Join(Plan.PackagesToCook, TEXT(",")),
+					*FString::Join(Plan.PackagesToPack, TEXT(",")), *FString::Join(Plan.FilesToPack, TEXT(",")));
+			}
+			return Text;
+		}
 	};
 
 	static TSharedRef<FHotUpdateBuildSubscription> Subscribe(TSharedRef<FTrace> Trace)
@@ -50,24 +73,37 @@ namespace HotUpdateBuildServiceTests
 			Trace->bDeliveredOnGT &= IsInGameThread();
 			++Trace->Completions;
 			Trace->CompletedRun = Outcome.RunId;
+			Trace->CompletedStatus = Outcome.Status;
 			Trace->Notifications.Add(Outcome.RunId);
 		};
 		return Panel;
 	}
 
-	static FHotUpdatePipelineCallbacks::FExecute Steps(TSharedRef<FTrace> Trace, bool bSync, bool bFail = false)
+	static FHotUpdatePipelineCallbacks::FExecute Steps(TSharedRef<FTrace> Trace, bool bSync,
+		const FHotUpdateBuildRequest& Frozen = {}, TSharedPtr<const FHotUpdatePatchInputs> Patch = {}, bool bFail = false)
 	{
-		return [Trace, bSync, bFail](const FHotUpdateBuildStep& Step, FHotUpdateBuildContext& Context,
+		return [Trace, bSync, Frozen, Patch, bFail](const FHotUpdateBuildStep& Step, FHotUpdateBuildContext& Context,
 			const FHotUpdateBuildCancellation&)
 		{
 			Trace->Enter(Step, Context);
 			Trace->bCorrectThreads &= IsInGameThread() == (bSync || Step.Thread == EHotUpdateStepThread::GameThread);
+			Trace->bSameRequest &= *Context.Request == Frozen;
 			if (Step.Role == ERole::Analysis)
 			{
-				auto Plan = MakeShared<FHotUpdatePatchPlan>();
-				Plan->Identity.TargetVersion = Context.Request->TargetVersion;
-				Plan->FilesToPack.Add(Context.Request->TargetVersion + TEXT(".json"));
-				Context.Plan = Plan;
+				if (Patch)
+				{
+					// 两端各用执行器实际收到的请求分析，绝不共享已算好的计划。
+					Context.Plan = MakeShared<FHotUpdatePatchPlan>(HotUpdatePlanning::AnalyzePatch(
+						*Context.Request, Patch->Baseline, Patch->Current, Patch->Graph, Patch->Evidence));
+					Context.RootBaseVersion = Context.Plan->Identity.RootBaseVersion;
+				}
+				else
+				{
+					auto Plan = MakeShared<FHotUpdatePatchPlan>();
+					Plan->Identity.TargetVersion = Context.Request->TargetVersion;
+					Plan->FilesToPack.Add(Context.Request->TargetVersion + TEXT(".json"));
+					Context.Plan = Plan;
+				}
 				Context.Diff.Emplace().TargetVersion = Context.Request->TargetVersion;
 			}
 			FHotUpdateStepResult Result;
@@ -84,14 +120,20 @@ namespace HotUpdateBuildServiceTests
 	}
 
 	static void CheckRetry(FAutomationTestBase& Test, const FHotUpdateBuildRequest& Input, const FString& Project,
-		const FGuid& Previous)
+		const FGuid& Previous, TSharedPtr<const FHotUpdatePatchInputs> Patch = {})
 	{
 		auto Retry = MakeShared<FTrace>();
 		const auto Next = FHotUpdateBuildPipeline(Input, MakeShared<FTool>(), EMode::Build,
-			{ Steps(Retry, true), {}, Subscribe(Retry)->OnComplete }, Project).Run();
+			{ Steps(Retry, true, Input, Patch), {}, Subscribe(Retry)->OnComplete }, Project).Run();
 		Test.TestTrue(TEXT("异步结束后同项目同输入同步重试"), Next.Status == EStatus::Succeeded && Next.Diagnostics.IsEmpty()
-			&& Next.RunId != Previous && Retry->Completions == 1 && Retry->CompletedRun == Next.RunId && Retry->Released());
-		Test.AddInfo(FString::Printf(TEXT("Retry previous=%s %s"), *Previous.ToString(), *Retry->Summary(Next, Retry->Completions)));
+			&& Next.RunId != Previous && Retry->NotifiedOnce(Next) && Retry->Released() && Retry->bSameRequest
+			&& Retry->bCorrectThreads && Retry->bDeliveredOnGT);
+		if (Patch)
+		{
+			Test.TestTrue(TEXT("重试仍得到有效补丁计划"), Next.Plan && Next.Plan->Status == EHotUpdatePatchStatus::Ready
+				&& !Next.Plan->InputDigest.IsEmpty() && !Next.Plan->PlanDigest.IsEmpty());
+		}
+		Test.AddInfo(FString::Printf(TEXT("Retry previous=%s %s"), *Previous.ToString(), *Retry->ReplaySummary(Next)));
 	}
 
 	static FUntilCommand* Until(TFunction<bool()> Check)
@@ -120,21 +162,39 @@ bool FHotUpdateServiceParity::RunTest(const FString&)
 			FHotUpdateBuildRequest Request;
 			Request.Kind = Kind;
 			Request.TargetVersion = TEXT("1.2.3");
+			TSharedPtr<const FHotUpdatePatchInputs> Patch;
+			if (Kind == EKind::Patch)
+			{
+				// 仅在 GT 构造夹具和冻结环境；后台只读快照、依赖图和核实结果。
+				auto Inputs = HotUpdatePatchAnalysisTests::Sample(0, 2);
+				Inputs.Evidence.EngineVersion = FEngineVersion::Current().ToString();
+				Inputs.Request.Assets.Source = Inputs.Request.NonAssets.Source = EHotUpdateInputSource::Collected;
+				for (const auto& Entry : Inputs.Current.Entries)
+				{
+					auto& Selection = Entry.Kind == EHotUpdateSourceKind::UFS ? Inputs.Request.NonAssets : Inputs.Request.Assets;
+					Selection.Paths.Add(Entry.Key);
+				}
+				Patch = MakeShared<FHotUpdatePatchInputs>(MoveTemp(Inputs));
+				Request = Patch->Request;
+			}
 			const auto Frozen = Request;
 			auto Sync = MakeShared<FTrace>();
 			auto Listener = Subscribe(Sync);
 			FHotUpdateBuildPipeline Stack(Request, MakeShared<FTool>(), EMode::Build,
-				{ Steps(Sync, true, bFail), Listener->OnProgress, Listener->OnComplete }, Temp->Root);
+				{ Steps(Sync, true, Frozen, Patch, bFail), Listener->OnProgress, Listener->OnComplete }, Temp->Root);
 			const auto Expected = Stack.Run();
-			TestTrue(TEXT("同步栈对象返回前已完成一次并释放"), Sync->Completions == 1 && Sync->CompletedRun == Expected.RunId
+			TestTrue(TEXT("同步栈对象返回前已完成一次并释放"), Sync->NotifiedOnce(Expected) && Expected.RunId == Stack.GetRunId()
 				&& Sync->bDeliveredOnGT && Sync->Released());
 			auto Service = MakeShared<FHotUpdateBuildService>();
 			auto AsyncTrace = MakeShared<FTrace>();
 			auto Panel = Subscribe(AsyncTrace);
-			auto Handle = Service->Start(Request, MakeShared<FTool>(), EMode::Build, Steps(AsyncTrace, false, bFail), Panel, Temp->Root);
+			auto Handle = Service->Start(Request, MakeShared<FTool>(), EMode::Build,
+				Steps(AsyncTrace, false, Frozen, Patch, bFail), Panel, Temp->Root);
 			Request.TargetVersion = TEXT("modified");
+			Request.Assets.Paths.Reset();
+			Request.NonAssets.Paths.Reset();
 			TestFalse(TEXT("启动后分帧推进"), Handle->Outcome.IsSet());
-			AddCommand(Until([this, Service, Panel, Handle, Sync, AsyncTrace, Expected, bFail, Frozen, Temp]()
+			AddCommand(Until([this, Service, Panel, Handle, Sync, AsyncTrace, Expected, bFail, Frozen, Patch, Temp]()
 			{
 				if (!Service->IsIdle()) return false;
 				if (!TestTrue(TEXT("任务结束后句柄仍可读取结果"), Handle->Outcome.IsSet())) return true;
@@ -142,10 +202,39 @@ bool FHotUpdateServiceParity::RunTest(const FString&)
 				TestTrue(TEXT("同步栈对象与异步步骤顺序相同，按声明切换线程"),
 					Sync->Calls == AsyncTrace->Calls && Sync->bCorrectThreads && AsyncTrace->bCorrectThreads
 					&& AsyncTrace->Threads.Contains(TEXT("W")) && AsyncTrace->Threads.StartsWith(TEXT("G")));
+				// 独立于生产步骤表；错误的线程声明不能与调度一起通过。
+				const FString ExpectedThreads = bFail ? TEXT("GWGWW") : Frozen.Kind == EKind::Base ? TEXT("GWWWWWG")
+					: Frozen.Kind == EKind::Patch ? TEXT("GWGWWWWWWG") : TEXT("GWWWWWWWW");
+				TestEqual(TEXT("同步全程在调用线程"), Sync->Threads, FString::ChrN(ExpectedThreads.Len(), TEXT('G')));
+				TestEqual(TEXT("异步逐步线程边界"), AsyncTrace->Threads, ExpectedThreads);
+				TestTrue(TEXT("两端每步均收到启动前的完整请求"), Sync->bSameRequest && AsyncTrace->bSameRequest
+					&& Expected.Kind == Frozen.Kind && Result.Kind == Frozen.Kind
+					&& Expected.Platform == Frozen.Platform && Result.Platform == Frozen.Platform
+					&& Expected.ParentVersion == Frozen.ParentVersion && Result.ParentVersion == Frozen.ParentVersion);
 				TestTrue(TEXT("冻结请求、计划、差异和产物一致"), Expected.Plan && Result.Plan
-					&& Expected.Plan->Identity.TargetVersion == Result.Plan->Identity.TargetVersion
+					&& Expected.Plan->Identity.TargetVersion == Frozen.TargetVersion && Result.Plan->Identity.TargetVersion == Frozen.TargetVersion
 					&& Expected.Plan->FilesToPack == Result.Plan->FilesToPack && Expected.Diff.TargetVersion == Result.Diff.TargetVersion
-					&& Expected.Artifacts.AssetCount == Result.Artifacts.AssetCount && Result.TargetVersion == TEXT("1.2.3"));
+					&& Expected.Diff.TargetVersion == Frozen.TargetVersion && Expected.Artifacts.AssetCount == Result.Artifacts.AssetCount
+					&& Expected.TargetVersion == Frozen.TargetVersion && Result.TargetVersion == Frozen.TargetVersion);
+				if (Frozen.Kind == EKind::Patch && Expected.Plan && Result.Plan)
+				{
+					const auto& SyncPlan = *Expected.Plan;
+					const auto& AsyncPlan = *Result.Plan;
+					TestTrue(TEXT("补丁两端独立分析同一输入，Cook 失败也保留 Ready 计划"),
+						Patch && Expected.Plan.Get() != Result.Plan.Get()
+						&& SyncPlan.Status == EHotUpdatePatchStatus::Ready && AsyncPlan.Status == SyncPlan.Status
+						&& !SyncPlan.InputDigest.IsEmpty() && SyncPlan.InputDigest == AsyncPlan.InputDigest
+						&& !SyncPlan.PlanDigest.IsEmpty() && SyncPlan.PlanDigest == AsyncPlan.PlanDigest
+						&& Expected.RootBaseVersion == Patch->Baseline.Identity.RootBaseVersion
+						&& Result.RootBaseVersion == Expected.RootBaseVersion);
+					using namespace HotUpdatePatchAnalysisTests;
+					TestTrue(TEXT("补丁增量 Cook、入包和 UFS 键逐项一致，不重复打入 Body"),
+						SyncPlan.CookMode == EHotUpdatePatchCookMode::Incremental && AsyncPlan.CookMode == SyncPlan.CookMode
+						&& SyncPlan.PackagesToCook == TArray<FString>{ Body, Hero, Icon }
+						&& SyncPlan.PackagesToPack == TArray<FString>{ Hero, Icon } && SyncPlan.FilesToPack == TArray<FString>{ File }
+						&& AsyncPlan.PackagesToCook == SyncPlan.PackagesToCook && AsyncPlan.PackagesToPack == SyncPlan.PackagesToPack
+						&& AsyncPlan.FilesToPack == SyncPlan.FilesToPack);
+				}
 				TestTrue(TEXT("终态与诊断相同"), Result.Status == Expected.Status
 					&& Result.Status == (bFail ? EStatus::Failed : EStatus::Succeeded)
 					&& Result.Diagnostics.Num() == Expected.Diagnostics.Num() && Result.Diagnostics.Num() == int32(bFail)
@@ -153,8 +242,8 @@ bool FHotUpdateServiceParity::RunTest(const FString&)
 						&& Result.Diagnostics[0].Code == TEXT("InjectedCookFailure") && Result.Diagnostics[0].Step == TEXT("Cook")
 						&& Result.Diagnostics[0].Step == Expected.Diagnostics[0].Step
 						&& Result.Diagnostics[0].Severity == Expected.Diagnostics[0].Severity)));
-				TestTrue(TEXT("GT 进度后仅一次完成"), AsyncTrace->bDeliveredOnGT && AsyncTrace->Completions == 1
-					&& AsyncTrace->CompletedRun == Result.RunId && Result.RunId == Handle->RunId && Result.RunId != Expected.RunId
+				TestTrue(TEXT("GT 进度后仅一次完成"), AsyncTrace->bDeliveredOnGT && AsyncTrace->NotifiedOnce(Result)
+					&& Result.RunId == Handle->RunId && Result.RunId != Expected.RunId
 					&& AsyncTrace->Events.Num() == AsyncTrace->Calls.Num() && !Handle->Cancellation.RequestCancel()
 					&& AsyncTrace->Released() && AsyncTrace->Work != Sync->Work);
 				for (int32 Index = 0; Index < AsyncTrace->Events.Num(); ++Index)
@@ -164,10 +253,10 @@ bool FHotUpdateServiceParity::RunTest(const FString&)
 						&& Event.StepId == AsyncTrace->Calls[Index] && Event.RunId == Result.RunId
 						&& Event.bCanCancel == (bFail || Index + 1 < AsyncTrace->Calls.Num()));
 				}
-				AddInfo(TEXT("SyncAsyncParity sync ") + Sync->Summary(Expected, Sync->Completions));
+				AddInfo(TEXT("SyncAsyncParity sync ") + Sync->ReplaySummary(Expected));
 				AddInfo(FString::Printf(TEXT("SyncAsyncParity async previous=%s %s"), *Expected.RunId.ToString(),
-					*AsyncTrace->Summary(Result, AsyncTrace->Completions)));
-				CheckRetry(*this, Frozen, Temp->Root, Result.RunId);
+					*AsyncTrace->ReplaySummary(Result)));
+				CheckRetry(*this, Frozen, Temp->Root, Result.RunId, Patch);
 				return true;
 			}));
 		}
@@ -220,8 +309,8 @@ bool FHotUpdateServiceClosedPanel::RunTest(const FString&)
 		{
 			const auto& Next = Observer->Retry->Outcome;
 			TestTrue(TEXT("重新打开后新预览完成一次，旧窗口不接收新通知"), Next.IsSet() && Next->Status == EStatus::Ready
-				&& Next->Diagnostics.IsEmpty() && Next->RunId != Latest->RunId && Retry->CompletedRun == Next->RunId
-				&& Retry->Completions == 1 && Retry->Calls == Current->Calls && Retry->bCorrectThreads
+				&& Next->Diagnostics.IsEmpty() && Next->RunId != Latest->RunId && Retry->NotifiedOnce(Next.GetValue())
+				&& Retry->Calls == Current->Calls && Retry->bCorrectThreads
 				&& Closed->Completions == 0 && Current->Completions == 1);
 			if (Next.IsSet()) AddInfo(FString::Printf(TEXT("Retry previous=%s %s"), *Latest->RunId.ToString(),
 				*Retry->Summary(Next.GetValue(), Retry->Completions)));
@@ -233,7 +322,7 @@ bool FHotUpdateServiceClosedPanel::RunTest(const FString&)
 		TestTrue(TEXT("关窗不取消执行，终态释放任务，无悬挂通知"), !WeakTool.IsValid() && Closed->Threads == TEXT("GW")
 			&& Closed->Completions == 0 && Closed->Events.IsEmpty() && Detached->Outcome->Status == EStatus::Ready);
 		TestTrue(TEXT("重绑同一订阅只收到新 RunId"), Previous->Outcome.IsSet() && Previous->Outcome->Status == EStatus::Ready
-			&& Latest->Outcome.IsSet() && Latest->Outcome->Status == EStatus::Ready && Current->Completions == 1
+			&& Latest->Outcome.IsSet() && Latest->Outcome->Status == EStatus::Ready && Current->NotifiedOnce(Latest->Outcome.GetValue())
 			&& Current->CompletedRun == Latest->RunId && Current->Events.Num() == 2
 			&& Current->Events[0].RunId == Latest->RunId && Current->Events[1].RunId == Latest->RunId
 			&& Old->Calls == Current->Calls && Old->Calls == Closed->Calls && Current->bDeliveredOnGT
