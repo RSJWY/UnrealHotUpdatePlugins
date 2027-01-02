@@ -38,15 +38,6 @@ public:
 	FOnPatchPackageCompleteDelegate OnComplete;
 
 private:
-	/** 将 Hash 映射按资产类型分离 */
-	static void SplitHashesByAssetType(
-		const TMap<FString, FString>& AllHashes,
-		const TMap<FString, int64>& AllSizes,
-		TMap<FString, FString>& OutAssetHashes,
-		TMap<FString, int64>& OutAssetSizes,
-		TMap<FString, FString>& OutNonAssetHashes,
-		TMap<FString, int64>& OutNonAssetSizes);
-
 	/** 合并资产和非资产差异报告 */
 	static FHotUpdateDiffReport MergeDiffReports(
 		const FHotUpdateDiffReport& AssetReport,
@@ -65,12 +56,6 @@ private:
 		TArray<FString>& OutNonAssetSourcePaths,
 		FString& OutErrorMessage);
 	
-
-	/** 加载基础版本 FileManifest（返回分类结果） */
-	static bool LoadBaseFileManifest(
-		const FString& ManifestPath,
-		FHotUpdateBaseManifestData& OutData,
-		FString& OutErrorMessage);
 
 	/** 计算差异（包含 Sizes） */
 	static bool ComputeDiff(
@@ -106,6 +91,7 @@ private:
 	struct FPatchBuildContext
 	{
 		FHotUpdateBaseManifestData BaseManifestData;
+		TSharedPtr<const FHotUpdateManifest> BaseManifest;
 		FString ActualBaseVersion;
 		TArray<FString> AssetSourcePaths;
 		TArray<FString> NonAssetSourcePaths;
@@ -127,10 +113,14 @@ private:
 
 	// === BuildPatchPackage 阶段函数 ===
 
-	/** 阶段1: 验证配置、编译项目、Cook 资源 */
+	/** 验证配置和基线；仅正式执行需要保留同一次读取的源记录和容器。 */
+	static bool LoadBaseFileManifest(const FHotUpdatePatchPackageConfig& Config,
+		FPatchBuildContext* OutContext, FString& OutErrorMessage);
+
+	/** 阶段1: 验证配置、读取基础 Manifest、编译项目、Cook 资源 */
 	bool PrepareBuild(FPatchBuildContext& Ctx);
 
-	/** 阶段2: 加载基础 Manifest、收集资源、计算差异、增量 Cook */
+	/** 阶段2: 收集资源、计算差异、增量 Cook */
 	bool ComputeChanges(FPatchBuildContext& Ctx);
 
 	/** 阶段3: 确定输出目录、创建 Patch IoStore 容器 */

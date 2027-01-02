@@ -3,13 +3,8 @@
 #include "HotUpdateDiffTool.h"
 #include "HotUpdateEditor.h"
 #include "HotUpdateUtils.h"
-#include "Core/HotUpdateFileUtils.h"
-#include "HAL/PlatformFileManager.h"
-#include "HAL/FileManager.h"
-#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
-#include "JsonObjectConverter.h"
-#include "IPlatformFilePak.h"
+#include "Snapshot/SourceSnapshotReader.h"
 
 FHotUpdateDiffReport FHotUpdateDiffTool::CompareManifests(
 	const FString& BaseManifestPath,
@@ -24,7 +19,7 @@ FHotUpdateDiffReport FHotUpdateDiffTool::CompareManifests(
 
 	// 解析基础Manifest
 	TMap<FString, FHotUpdateManifestEntry> BaseEntries;
-	if (!ParseManifestFile(BaseManifestPath, BaseEntries))
+	if (!ParseManifestFile(BaseManifestPath, BaseEntries, Report.BaseVersion))
 	{
 		UE_LOG(LogHotUpdateEditor, Error, TEXT("无法解析基础Manifest: %s"), *BaseManifestPath);
 		return Report;
@@ -32,7 +27,7 @@ FHotUpdateDiffReport FHotUpdateDiffTool::CompareManifests(
 
 	// 解析目标Manifest
 	TMap<FString, FHotUpdateManifestEntry> TargetEntries;
-	if (!ParseManifestFile(TargetManifestPath, TargetEntries))
+	if (!ParseManifestFile(TargetManifestPath, TargetEntries, Report.TargetVersion))
 	{
 		UE_LOG(LogHotUpdateEditor, Error, TEXT("无法解析目标Manifest: %s"), *TargetManifestPath);
 		return Report;
@@ -80,13 +75,6 @@ FHotUpdateDiffReport FHotUpdateDiffTool::CompareManifests(
 		Diff.ChangeDescription = FString::Printf(TEXT("已修改 (大小变化: %s)"), *SizeDiffStr);
 	}
 
-	// 使用公共函数提取版本信息
-	FString BaseVersionStr = HotUpdateUtils::ExtractVersionFromManifest(BaseManifestPath);
-	FString TargetVersionStr = HotUpdateUtils::ExtractVersionFromManifest(TargetManifestPath);
-
-	if (!BaseVersionStr.IsEmpty()) Report.BaseVersion = BaseVersionStr;
-	if (!TargetVersionStr.IsEmpty()) Report.TargetVersion = TargetVersionStr;
-
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("CompareManifests result: Added=%d, Modified=%d, Deleted=%d, Unchanged=%d (Base=%s, Target=%s)"),
 		Report.AddedAssets.Num(), Report.ModifiedAssets.Num(), Report.DeletedAssets.Num(), Report.UnchangedAssets.Num(),
 		*Report.BaseVersion, *Report.TargetVersion);
@@ -122,76 +110,48 @@ FName FHotUpdateDiffTool::GetAssetIconName(const FString& AssetPath)
 
 bool FHotUpdateDiffTool::ParseManifestFile(
 	const FString& ManifestPath,
-	TMap<FString, FHotUpdateManifestEntry>& OutEntries)
+	TMap<FString, FHotUpdateManifestEntry>& OutEntries,
+	FString& OutVersion)
 {
-	FString JsonString;
-	if (!FFileHelper::LoadFileToString(JsonString, *ManifestPath))
+	// 比较模式允许没有容器历史的旧清单。版本与条目必须取自同一次读取。
+	const auto Read = FHotUpdateSourceSnapshotReader::Read(ManifestPath);
+	OutEntries.Reset();
+	for (const auto& Diagnostic : Read.Diagnostics)
 	{
-		UE_LOG(LogHotUpdateEditor, Error, TEXT("ParseManifestFile: Cannot load file '%s'"), *ManifestPath);
+		const FString Detail = FString::Printf(TEXT("ParseManifestFile [%s] %s %s"),
+			*Diagnostic.Code.ToString(), *Diagnostic.ResourceKey, *Diagnostic.Message);
+		if (Diagnostic.Severity == EHotUpdateDiagnosticSeverity::Info)
+		{
+			UE_LOG(LogHotUpdateEditor, Log, TEXT("%s"), *Detail);
+		}
+		else if (Diagnostic.Severity == EHotUpdateDiagnosticSeverity::Warning)
+		{
+			UE_LOG(LogHotUpdateEditor, Warning, TEXT("%s"), *Detail);
+		}
+		else
+		{
+			UE_LOG(LogHotUpdateEditor, Error, TEXT("%s"), *Detail);
+		}
+	}
+	if (!Read.bSuccess)
+	{
 		return false;
 	}
 
-	TSharedPtr<FJsonObject> JsonObject;
-	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonString);
-
-	if (!FJsonSerializer::Deserialize(Reader, JsonObject) || !JsonObject.IsValid())
+	OutVersion = Read.Snapshot.Version.IsEmpty() ? ManifestPath : Read.Snapshot.Version;
+	OutEntries.Reserve(Read.Snapshot.Entries.Num());
+	for (const auto& Source : Read.Snapshot.Entries)
 	{
-		UE_LOG(LogHotUpdateEditor, Error, TEXT("ParseManifestFile: Cannot parse JSON '%s"), *ManifestPath);
-		return false;
-	}
-
-	// 优先解析 files 数组（filemanifest.json 格式）
-	const TArray<TSharedPtr<FJsonValue>>* FilesArray;
-	if (JsonObject->TryGetArrayField(TEXT("files"), FilesArray))
-	{
-		for (const TSharedPtr<FJsonValue>& FileValue : *FilesArray)
+		FHotUpdateManifestEntry& Entry = OutEntries.Add(Source.Key);
+		Entry.FilePath = Source.Key;
+		Entry.FileSize = Source.SourceBytes;
+		Entry.FileHash = Source.SourceHash;
+		if (const int32* ChunkId = Read.LegacyChunkIds.Find(Source.Key))
 		{
-			TSharedPtr<FJsonObject> FileObj = FileValue->AsObject();
-			if (!FileObj.IsValid()) continue;
-
-			FHotUpdateManifestEntry Entry;
-			Entry.FilePath = FileObj->GetStringField(TEXT("filePath"));
-			Entry.FileSize = (int64)FileObj->GetNumberField(TEXT("fileSize"));
-			Entry.FileHash = FileObj->GetStringField(TEXT("fileHash"));
-
-			// 可选字段
-			if (FileObj->HasField(TEXT("chunkId")))
-			{
-				Entry.ChunkId = FileObj->GetIntegerField(TEXT("chunkId"));
-			}
-
-			OutEntries.Add(Entry.FilePath, Entry);
+			Entry.ChunkId = *ChunkId;
 		}
-
-		UE_LOG(LogHotUpdateEditor, Log, TEXT("ParseManifestFile: Parsed %d entries from 'files' array in '%s'"),
-			OutEntries.Num(), *ManifestPath);
-		return true;
 	}
-
-	// 兼容旧格式 assets 数组
-	const TArray<TSharedPtr<FJsonValue>>* AssetsArray;
-	if (JsonObject->TryGetArrayField(TEXT("assets"), AssetsArray))
-	{
-		for (const TSharedPtr<FJsonValue>& AssetValue : *AssetsArray)
-		{
-			TSharedPtr<FJsonObject> AssetObj = AssetValue->AsObject();
-			if (!AssetObj.IsValid()) continue;
-
-			FHotUpdateManifestEntry Entry;
-			Entry.FilePath = AssetObj->GetStringField(TEXT("path"));
-			Entry.FileSize = (int64)AssetObj->GetNumberField(TEXT("size"));
-			Entry.FileHash = AssetObj->GetStringField(TEXT("hash"));
-
-			OutEntries.Add(Entry.FilePath, Entry);
-		}
-
-		UE_LOG(LogHotUpdateEditor, Log, TEXT("ParseManifestFile: Parsed %d entries from 'assets' array (legacy format) in '%s'"),
-			OutEntries.Num(), *ManifestPath);
-		return true;
-	}
-
-	UE_LOG(LogHotUpdateEditor, Warning, TEXT("ParseManifestFile: No 'files' or 'assets' array found in '%s'"), *ManifestPath);
-	return false;
+	return true;
 }
 
 FString FHotUpdateDiffTool::FindFileManifestPath(const FString& VersionDirectory)

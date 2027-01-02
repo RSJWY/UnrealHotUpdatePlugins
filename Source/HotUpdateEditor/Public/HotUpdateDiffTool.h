@@ -46,5 +46,6 @@ private:
 	 */
 	static bool ParseManifestFile(
 		const FString& ManifestPath,
-		TMap<FString, FHotUpdateManifestEntry>& OutEntries);
+		TMap<FString, FHotUpdateManifestEntry>& OutEntries,
+		FString& OutVersion);
 };

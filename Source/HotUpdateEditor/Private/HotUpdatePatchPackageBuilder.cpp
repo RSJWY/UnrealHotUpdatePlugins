@@ -4,6 +4,7 @@
 #include "HotUpdatePackageHelper.h"
 #include "HotUpdateAssetFilter.h"
 #include "HotUpdateUtils.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
 #include "Core/HotUpdateFileUtils.h"
 #include "HotUpdateEditor.h"
 #include "HotUpdateIoStoreBuilder.h"
@@ -11,9 +12,13 @@
 #include "HotUpdateVersionManager.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
 #include "HAL/PlatformFileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Serialization/JsonSerializer.h"
+#include "Snapshot/SourceSnapshotReader.h"
 
 FHotUpdatePatchPackageBuilder::FHotUpdatePatchPackageBuilder()
 	: bIsBuilding(false)
@@ -32,14 +37,14 @@ FHotUpdatePatchPackageResult FHotUpdatePatchPackageBuilder::BuildPatchPackage(co
 
 	FPatchBuildContext Ctx;
 
-	// 阶段1: 验证、编译、Cook
+	// 阶段1: 验证并读取基线、编译、Cook
 	if (!PrepareBuild(Ctx))
 	{
 		bIsBuilding = false;
 		return CurrentResult;
 	}
 
-	// 阶段2: 加载基础 Manifest、收集资源、计算差异、增量 Cook
+	// 阶段2: 收集资源、计算差异、增量 Cook
 	if (!ComputeChanges(Ctx))
 	{
 		bIsBuilding = false;
@@ -143,6 +148,13 @@ void FHotUpdatePatchPackageBuilder::CancelBuild()
 
 bool FHotUpdatePatchPackageBuilder::ValidateConfig(const FHotUpdatePatchPackageConfig& Config, FString& OutErrorMessage)
 {
+	return LoadBaseFileManifest(Config, nullptr, OutErrorMessage);
+}
+
+bool FHotUpdatePatchPackageBuilder::LoadBaseFileManifest(const FHotUpdatePatchPackageConfig& Config,
+	FPatchBuildContext* OutContext, FString& OutErrorMessage)
+{
+	OutErrorMessage.Reset();
 	if (Config.PatchVersion.IsEmpty())
 	{
 		OutErrorMessage = TEXT("更新包版本号不能为空");
@@ -168,25 +180,54 @@ bool FHotUpdatePatchPackageBuilder::ValidateConfig(const FHotUpdatePatchPackageC
 		return false;
 	}
 
-	// 基准清单记录的版本号必须与所选基准版本一致，且是合法的 1-4 段数字版本号
-	const FString RecordedBaseVersion = HotUpdateUtils::ExtractVersionFromManifest(Config.BaseFileManifestPath.FilePath);
-	if (RecordedBaseVersion.IsEmpty())
+	FHotUpdateSnapshotReadOptions Options;
+	Options.Mode = EHotUpdateSnapshotReadMode::Build;
+	Options.ExpectedVersion = Config.BaseVersion;
+	Options.ExpectedPlatform = HotUpdateUtils::GetPlatformString(Config.Platform);
+	Options.bReadExtension = OutContext != nullptr; // 独立校验只依赖主清单，扩展不能使无效基线通过。
+	if (Options.ExpectedPlatform.IsEmpty())
 	{
-		OutErrorMessage = TEXT("基准清单缺少版本记录，请重新构建基准版本");
-		return false;
-	}
-	if (!FHotUpdateVersionInfo::FromString(RecordedBaseVersion).bIsValid)
-	{
-		OutErrorMessage = FString::Printf(TEXT("基准清单记录的版本号无效: %s（需为 1-4 段数字，如 1.0.0）"), *RecordedBaseVersion);
-		return false;
-	}
-	if (RecordedBaseVersion != Config.BaseVersion)
-	{
-		OutErrorMessage = FString::Printf(TEXT("基准清单记录的版本 %s 与所选基准版本 %s 不一致，请重新选择基准版本"),
-			*RecordedBaseVersion, *Config.BaseVersion);
+		OutErrorMessage = TEXT("无法确定基准清单的目标平台");
 		return false;
 	}
 
+	const auto Read = FHotUpdateSourceSnapshotReader::Read(Config.BaseFileManifestPath.FilePath, Options);
+	for (const auto& Diagnostic : Read.Diagnostics)
+	{
+		if (Diagnostic.Severity == EHotUpdateDiagnosticSeverity::Error)
+		{
+			OutErrorMessage = FString::Printf(TEXT("[%s] %s %s %s"), *Diagnostic.Code.ToString(),
+				*Diagnostic.ResourceKey, *Diagnostic.Message, *Diagnostic.Remedy);
+			return false;
+		}
+		if (Diagnostic.Severity == EHotUpdateDiagnosticSeverity::Warning)
+		{
+			UE_LOG(LogHotUpdateEditor, Warning, TEXT("LoadBaseFileManifest [%s] %s"),
+				*Diagnostic.Code.ToString(), *Diagnostic.Message);
+		}
+	}
+	if (!Read.bSuccess || !Read.Manifest || !Read.Snapshot.IsComplete() || Read.Snapshot.Entries.IsEmpty())
+	{
+		OutErrorMessage = TEXT("基准清单缺少完整的源记录或容器信息");
+		return false;
+	}
+	if (!OutContext)
+	{
+		return true;
+	}
+
+	OutContext->BaseManifest = Read.Manifest;
+	OutContext->ActualBaseVersion = Read.Snapshot.Version;
+	FHotUpdateBaseManifestData& Data = OutContext->BaseManifestData;
+	Data.AssetFormat = Read.AssetFormat;
+	for (const auto& Source : Read.Snapshot.Entries)
+	{
+		const bool bPackage = Source.Kind == EHotUpdateSourceKind::Package;
+		(bPackage ? Data.AssetHashes : Data.NonAssetHashes).Add(Source.Key, Source.SourceHash);
+		(bPackage ? Data.AssetSizes : Data.NonAssetSizes).Add(Source.Key, Source.SourceBytes);
+	}
+	UE_LOG(LogHotUpdateEditor, Display, TEXT("LoadBaseFileManifest: 加载 %d 个资产, %d 个非资产文件"),
+		Data.AssetHashes.Num(), Data.NonAssetHashes.Num());
 	return true;
 }
 
@@ -207,66 +248,6 @@ bool FHotUpdatePatchPackageBuilder::CollectAssets( FString& OutErrorMessage)
 	CurrentConfig.NonAssetPaths = SettingsResult.NonAssetPaths;
 	
 	return true;
-}
-
-bool FHotUpdatePatchPackageBuilder::LoadBaseFileManifest(
-	const FString& ManifestPath,
-	FHotUpdateBaseManifestData& OutData,
-	FString& OutErrorMessage)
-{
-	FString JsonString;
-	if (!FFileHelper::LoadFileToString(JsonString, *ManifestPath))
-	{
-		OutErrorMessage = FString::Printf(TEXT("无法读取 Manifest 文件: %s"), *ManifestPath);
-		return false;
-	}
-
-	TSharedPtr<FJsonObject> JsonObject;
-	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonString);
-
-	if (!FJsonSerializer::Deserialize(Reader, JsonObject) || !JsonObject.IsValid())
-	{
-		OutErrorMessage = FString::Printf(TEXT("无法解析 Manifest JSON: %s"), *ManifestPath);
-		return false;
-	}
-
-	const TSharedPtr<FJsonObject>* VersionObject = nullptr;
-	if (JsonObject->TryGetObjectField(TEXT("version"), VersionObject) && VersionObject->IsValid())
-	{
-		(*VersionObject)->TryGetStringField(TEXT("assetFormat"), OutData.AssetFormat);
-	}
-
-	// 临时存储所有文件
-	TMap<FString, FString> AllHashes;
-	TMap<FString, int64> AllSizes;
-
-	const TArray<TSharedPtr<FJsonValue>>* FilesArray;
-	if (JsonObject->TryGetArrayField(TEXT("files"), FilesArray))
-	{
-		for (const TSharedPtr<FJsonValue>& FileValue : *FilesArray)
-		{
-			TSharedPtr<FJsonObject> FileObj = FileValue->AsObject();
-			if (!FileObj.IsValid()) continue;
-
-			FString FilePath = FileObj->GetStringField(TEXT("filePath"));
-			FString Hash = FileObj->GetStringField(TEXT("fileHash"));
-			int64 Size = (int64)FileObj->GetNumberField(TEXT("fileSize"));
-
-			FPaths::NormalizeFilename(FilePath);
-			AllHashes.Add(FilePath, Hash);
-			AllSizes.Add(FilePath, Size);
-		}
-	}
-
-	// 按资产类型分类
-	SplitHashesByAssetType(AllHashes, AllSizes,
-		OutData.AssetHashes, OutData.AssetSizes,
-		OutData.NonAssetHashes, OutData.NonAssetSizes);
-
-	UE_LOG(LogHotUpdateEditor, Display, TEXT("LoadBaseFileManifest: 加载 %d 个资产, %d 个非资产文件"),
-		OutData.AssetHashes.Num(), OutData.NonAssetHashes.Num());
-
-	return OutData.IsValid();
 }
 
 bool FHotUpdatePatchPackageBuilder::ComputeDiff(
@@ -496,40 +477,6 @@ void FHotUpdatePatchPackageBuilder::UpdateProgress(
 	}
 }
 
-void FHotUpdatePatchPackageBuilder::SplitHashesByAssetType(
-	const TMap<FString, FString>& AllHashes,
-	const TMap<FString, int64>& AllSizes,
-	TMap<FString, FString>& OutAssetHashes,
-	TMap<FString, int64>& OutAssetSizes,
-	TMap<FString, FString>& OutNonAssetHashes,
-	TMap<FString, int64>& OutNonAssetSizes)
-{
-	for (const auto& Pair : AllHashes)
-	{
-		const FString& Path = Pair.Key;
-		// Manifest 中虚拟路径无扩展名（如 /Game/TopDown/Lvl_TopDown）是 UE 资产
-		// 有扩展名的（如 /Game/Setting/txt_pak.txt）是非资产文件
-		const FString Extension = FPaths::GetExtension(Path);
-		const bool bIsAsset = Extension.IsEmpty() || FHotUpdatePackageHelper::IsUAssetExtension(Extension);
-		if (bIsAsset)
-		{
-			OutAssetHashes.Add(Path, Pair.Value);
-			if (const int64* Size = AllSizes.Find(Path))
-			{
-				OutAssetSizes.Add(Path, *Size);
-			}
-		}
-		else
-		{
-			OutNonAssetHashes.Add(Path, Pair.Value);
-			if (const int64* Size = AllSizes.Find(Path))
-			{
-				OutNonAssetSizes.Add(Path, *Size);
-			}
-		}
-	}
-}
-
 FHotUpdateDiffReport FHotUpdatePatchPackageBuilder::MergeDiffReports(
 	const FHotUpdateDiffReport& AssetReport,
 	const FHotUpdateDiffReport& NonAssetReport,
@@ -579,9 +526,10 @@ bool FHotUpdatePatchPackageBuilder::PrepareBuild(FPatchBuildContext& Ctx)
 		}
 	}
 
-	// 验证配置
+	// 在编译和全量 Cook 前阻断无效基线。源记录和继承容器来自同一份已校验的输入。
+	UpdateProgress(TEXT("加载基础版本"), TEXT(""), 0, 0);
 	FString ErrorMessage;
-	if (!ValidateConfig(CurrentConfig, ErrorMessage))
+	if (!LoadBaseFileManifest(CurrentConfig, &Ctx, ErrorMessage))
 	{
 		UE_LOG(LogHotUpdateEditor, Error, TEXT("配置验证失败: %s"), *ErrorMessage);
 		CurrentResult = MakeErrorResult(ErrorMessage);
@@ -630,23 +578,7 @@ bool FHotUpdatePatchPackageBuilder::PrepareBuild(FPatchBuildContext& Ctx)
 
 bool FHotUpdatePatchPackageBuilder::ComputeChanges(FPatchBuildContext& Ctx)
 {
-	// 1. 加载基础版本 FileManifest
-	UpdateProgress(TEXT("加载基础版本"), TEXT(""), 0, 0);
-
-	FString ManifestLoadError;
-	if (!LoadBaseFileManifest(CurrentConfig.BaseFileManifestPath.FilePath, Ctx.BaseManifestData, ManifestLoadError))
-	{
-		CurrentResult = MakeErrorResult(ManifestLoadError);
-		return false;
-	}
-
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("加载了基础版本 %d 个资产, %d 个非资产"),
-		Ctx.BaseManifestData.AssetHashes.Num(), Ctx.BaseManifestData.NonAssetHashes.Num());
-
-	// 基准版本号已在 ValidateConfig 中与基准清单记录核对一致
-	Ctx.ActualBaseVersion = CurrentConfig.BaseVersion;
-
-	// 2. 收集当前资源
+	// 收集当前资源，使用 PrepareBuild 读取的基线
 	UpdateProgress(TEXT("收集资源"), TEXT(""), 0, 0);
 	FString ErrorMessage;
 	if (!CollectAssets(ErrorMessage))
@@ -948,30 +880,20 @@ bool FHotUpdatePatchPackageBuilder::CreatePatchContainer(FPatchBuildContext& Ctx
 bool FHotUpdatePatchPackageBuilder::BuildAndRegisterManifest(FPatchBuildContext& Ctx, FHotUpdatePatchPackageResult& Result)
 {
 	// 链式补丁继续引用基准版本记录的容器及其全部文件。
-	FString BaseManifestJson;
-	FHotUpdateManifest BaseManifest;
-	if (!FFileHelper::LoadFileToString(BaseManifestJson, *CurrentConfig.BaseFileManifestPath.FilePath)
-		|| !UHotUpdateFileUtils::ParseManifestFromJson(BaseManifestJson, BaseManifest))
-	{
-		CurrentResult = MakeErrorResult(TEXT("无法读取基准版本的容器清单"));
-		return false;
-	}
-	for (FHotUpdateContainerInfo& Container : BaseManifest.Containers)
+	const FHotUpdateManifest& BaseManifest = *Ctx.BaseManifest;
+	for (const FHotUpdateContainerInfo& Container : BaseManifest.Containers)
 	{
 		if (Container.ContainerType != EHotUpdateContainerType::Patch)
 		{
 			continue;
 		}
-		if (Container.PakFile.Path.IsEmpty() || (!Container.UtocFile.Path.IsEmpty() && Container.UcasFile.Path.IsEmpty()))
+		if (Container.OriginVersion.IsEmpty() || Container.PakFile.Path.IsEmpty()
+			|| (!Container.UtocFile.Path.IsEmpty() && Container.UcasFile.Path.IsEmpty()))
 		{
 			CurrentResult = MakeErrorResult(FString::Printf(TEXT("基准版本的容器清单不完整，请重新构建该版本: %s"), *Container.ContainerName));
 			return false;
 		}
-		if (Container.OriginVersion.IsEmpty())
-		{
-			Container.OriginVersion = Ctx.ActualBaseVersion;
-		}
-		Ctx.BaseContainers.Add(MoveTemp(Container));
+		Ctx.BaseContainers.Add(Container);
 	}
 
 	// 生成 Manifest
