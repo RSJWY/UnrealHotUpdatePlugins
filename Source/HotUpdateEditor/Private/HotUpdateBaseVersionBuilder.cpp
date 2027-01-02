@@ -30,21 +30,25 @@ struct FHotUpdateResolvedAssetInfo
 {
 	/** 相对路径（如 Game/Maps/MainMenu.umap 或 Engine/Plugins/.../xxx.uasset），用于 manifest filePath */
 	FString AssetPath;
+	/** 仅供本轮读取，绝不写入清单。 */
+	FString SourcePath;
 	/** 文件 Hash */
 	FString FileHash;
 	/** 文件大小 */
-	int64 FileSize;
+	int64 FileSize = 0;
 
-	FHotUpdateResolvedAssetInfo()
-		: FileSize(0)
+	FHotUpdateResolvedAssetInfo(const FString& InAssetPath, const FString& InSourcePath)
+		: AssetPath(InAssetPath), SourcePath(InSourcePath)
 	{}
+};
 
-	FHotUpdateResolvedAssetInfo(const FString& InAssetPath, const FString& InFileHash, int64 InFileSize)
-		: AssetPath(InAssetPath)
-		, FileHash(InFileHash)
-		, FileSize(InFileSize)
-	{}
-	
+struct FHotUpdateBaseVersionBuilder::FManifestWork
+{
+	FString PlatformDir;
+	FString VersionDir;
+	TArray<FHotUpdateContainerInfo> Containers;
+	TArray<FHotUpdateResolvedAssetInfo> BaseAssets;
+	TArray<FHotUpdateResolvedAssetInfo> PatchAssets;
 };
 
 FHotUpdateBaseVersionBuilder::FHotUpdateBaseVersionBuilder()
@@ -323,23 +327,54 @@ void FHotUpdateBaseVersionBuilder::FinishBuild(FHotUpdateBaseVersionBuildResult 
 		return;
 	}
 	UpdateProgress(TEXT("保存资源清单"), 0.9f, TEXT("正在保存资源Hash清单..."));
-	if (!SaveResourceHashesInGameThread())
+	if (bIsCancelled)
 	{
-		BroadcastBuildResult(MakeErrorResult(TEXT("发布清单生成失败")));
+		BroadcastBuildResult(MakeErrorResult(TEXT("构建已取消")));
+		return;
+	}
+	auto Work = MakeShared<FManifestWork>();
+	const FString InputError = CollectManifestInputs(*Work);
+	if (!InputError.IsEmpty() || bIsCancelled)
+	{
+		BroadcastBuildResult(MakeErrorResult(InputError.IsEmpty() ? TEXT("构建已取消") : InputError));
 		return;
 	}
 
-	// 6. 完成
-	UpdateProgress(TEXT("构建完成"), 1.0f, TEXT("基础版本构建完成!"));
+	// UAT 工作线程已经退出。保活到第二段结束，不在游戏线程等待后台或跨线程引用栈对象。
+	auto Hash = [this, Work] { return HashManifestFiles(*Work); };
+	auto Complete = [this, Work, Result = MoveTemp(Result)](const FString& Error)
+	{
+		check(IsInGameThread());
+		if (!Error.IsEmpty() || bIsCancelled)
+		{
+			BroadcastBuildResult(MakeErrorResult(Error.IsEmpty() ? TEXT("构建已取消") : Error));
+			return;
+		}
+		if (!SaveManifestsAndRegister(*Work))
+		{
+			BroadcastBuildResult(MakeErrorResult(TEXT("发布清单生成失败")));
+			return;
+		}
 
-	Result.bSuccess = true;
-	Result.ResourceHashPath = FPaths::Combine(
-		FHotUpdateVersionManager::GetVersionDir(CurrentConfig.VersionString, CurrentConfig.Platform, CurrentConfig.AndroidTextureFormat),
-		TEXT("filemanifest.json"));
+		UpdateProgress(TEXT("构建完成"), 1.0f, TEXT("基础版本构建完成!"));
+		auto Completed = Result;
+		Completed.bSuccess = true;
+		Completed.ResourceHashPath = Work->VersionDir / TEXT("filemanifest.json");
+		UE_LOG(LogHotUpdateEditor, Log, TEXT("基础版本构建成功:%s"), *Completed.ExecutablePath);
+		BroadcastBuildResult(Completed);
+	};
 
-	UE_LOG(LogHotUpdateEditor, Log, TEXT("基础版本构建成功:%s"), *Result.ExecutablePath);
-
-	BroadcastBuildResult(Result);
+	if (CurrentConfig.bSynchronousMode)
+	{
+		Complete(Hash());
+		return;
+	}
+	if (!FHotUpdateLegacyBuilds::CanStart())
+	{
+		BroadcastBuildResult(MakeErrorResult(TEXT("无法启动异步构建")));
+		return;
+	}
+	FHotUpdateLegacyBuilds::Start(AsShared(), MoveTemp(Hash), MoveTemp(Complete));
 }
 
 FString FHotUpdateBaseVersionBuilder::GenerateUATCommand()
@@ -876,26 +911,90 @@ bool FHotUpdateBaseVersionBuilder::CheckBuildOutput(const FString& OutputDir, FS
 	return false;
 }
 
-bool FHotUpdateBaseVersionBuilder::SaveResourceHashesInGameThread()
+FString FHotUpdateBaseVersionBuilder::CollectManifestInputs(FManifestWork& Work) const
 {
-	// 1. 解析平台输出目录
-	FString PlatformDir = ResolvePlatformOutputDir();
-	if (PlatformDir.IsEmpty())
+	check(IsInGameThread());
+	Work.PlatformDir = ResolvePlatformOutputDir();
+	if (Work.PlatformDir.IsEmpty()) return TEXT("发布清单生成失败");
+	Work.VersionDir = FHotUpdateVersionManager::GetVersionDir(
+		CurrentConfig.VersionString, CurrentConfig.Platform, CurrentConfig.AndroidTextureFormat);
+	FPaths::NormalizeDirectoryName(Work.VersionDir);
+
+	const bool bMinimal = CurrentConfig.MinimalPackageConfig.bEnableMinimalPackage;
+	TArray<FString> WhitelistContentDirs;
+	FHotUpdatePackagingSettingsResult FullPackage;
+	if (bMinimal)
 	{
-		return false;
+		Work.BaseAssets = ResolveAssetInfo(CachedWhitelistAssetPaths);
+		Work.PatchAssets = ResolveAssetInfo(CurrentConfig.PreCollectedPatchAssetPaths);
+		for (const FDirectoryPath& Dir : CurrentConfig.MinimalPackageConfig.WhitelistDirectories)
+		{
+			if (Dir.Path.IsEmpty()) continue;
+			FString DirPath = FPackageName::LongPackageNameToFilename(Dir.Path);
+			if (!DirPath.EndsWith(TEXT("/"))) DirPath += TEXT("/");
+			WhitelistContentDirs.Add(FPaths::ConvertRelativePathToFull(DirPath));
+		}
+	}
+	else
+	{
+		FullPackage = FHotUpdatePackagingSettingsHelper::ParsePackagingSettings(true);
+		if (!FullPackage.Errors.IsEmpty()) return FString::Join(FullPackage.Errors, TEXT("\n"));
+		Work.BaseAssets = ResolveAssetInfo(FullPackage.AssetPaths);
 	}
 
-	// 2. 收集首包移出的 IoStore 和 Pak 容器
-	FString VersionDir = FHotUpdateVersionManager::GetVersionDir(CurrentConfig.VersionString, CurrentConfig.Platform, CurrentConfig.AndroidTextureFormat);
-	FPaths::NormalizeDirectoryName(VersionDir);
+	const auto& StagedFiles = bMinimal ? CurrentConfig.PreCollectedNonAssetFiles : FullPackage.NonAssetPaths;
+	for (const FString& StagedFile : StagedFiles)
+	{
+		if (!FPaths::FileExists(*StagedFile))
+		{
+			UE_LOG(LogHotUpdateEditor, Warning, TEXT("Staged 文件不存在: %s"), *StagedFile);
+			continue;
+		}
+		const FString FullPath = FPaths::ConvertRelativePathToFull(StagedFile);
+		FString VirtualPath = FHotUpdatePackageHelper::FilePathToContentMountPath(StagedFile);
+		if (VirtualPath.IsEmpty()) VirtualPath = FullPath;
+		const bool bInBase = !bMinimal || WhitelistContentDirs.ContainsByPredicate([&FullPath](const FString& Dir)
+		{
+			return FullPath.StartsWith(Dir, ESearchCase::IgnoreCase);
+		});
+		(bInBase ? Work.BaseAssets : Work.PatchAssets).Emplace(VirtualPath, FullPath);
+	}
+	return {};
+}
+
+FString FHotUpdateBaseVersionBuilder::HashManifestFiles(FManifestWork& Work) const
+{
+	check(IsInGameThread() == CurrentConfig.bSynchronousMode);
+	if (bIsCancelled) return TEXT("构建已取消");
+	if (!CollectContainerFiles(Work.VersionDir / TEXT("Paks"), Work.VersionDir, EHotUpdateContainerType::Patch, Work.Containers))
+	{
+		return TEXT("发布清单生成失败");
+	}
+	for (auto* Group : { &Work.BaseAssets, &Work.PatchAssets })
+	{
+		for (auto& Asset : *Group)
+		{
+			if (bIsCancelled) return TEXT("构建已取消");
+			Asset.FileSize = IFileManager::Get().FileSize(*Asset.SourcePath);
+			Asset.FileHash = UHotUpdateFileUtils::CalculateFileHash(Asset.SourcePath);
+			if (Asset.FileSize < 0 || Asset.FileHash.IsEmpty())
+			{
+				return FString::Printf(TEXT("无法读取资源文件: %s"), *Asset.AssetPath);
+			}
+		}
+	}
+	return {};
+}
+
+bool FHotUpdateBaseVersionBuilder::SaveManifestsAndRegister(FManifestWork& Work)
+{
+	check(IsInGameThread());
+	const auto& PlatformDir = Work.PlatformDir;
+	const auto& VersionDir = Work.VersionDir;
+	auto& ContainerInfos = Work.Containers;
+	const auto& BaseAssets = Work.BaseAssets;
+	const auto& PatchAssets = Work.PatchAssets;
 	IPlatformFile::GetPlatformPhysical().CreateDirectoryTree(*VersionDir);
-
-	TArray<FHotUpdateContainerInfo> ContainerInfos;
-	FString HotUpdatePaksDir = FPaths::Combine(VersionDir, TEXT("Paks"));
-	if (!CollectContainerFiles(HotUpdatePaksDir, VersionDir, EHotUpdateContainerType::Patch, ContainerInfos))
-	{
-		return false;
-	}
 
 	// 首包移出的容器均来自本次构建，校验和写入双清单使用同一份来源信息。
 	for (FHotUpdateContainerInfo& Container : ContainerInfos)
@@ -954,7 +1053,7 @@ bool FHotUpdateBaseVersionBuilder::SaveResourceHashesInGameThread()
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("收集了 %d 个容器"), ContainerInfos.Num());
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("版本目录: %s"), *VersionDir);
 
-	// 3. 生成并保存 manifest.json（同时输出共享的 VersionObject 和 ChunksArray）
+	// 生成并保存 manifest.json（同时输出共享的 VersionObject 和 ChunksArray）
 	TSharedPtr<FJsonObject> VersionObject;
 	TArray<TSharedPtr<FJsonValue>> ChunksArray;
 	if (!BuildManifestJson(VersionDir, ContainerInfos, VersionObject, ChunksArray))
@@ -962,102 +1061,15 @@ bool FHotUpdateBaseVersionBuilder::SaveResourceHashesInGameThread()
 		return false;
 	}
 
-	// 4. 使用缓存数据解析资源磁盘路径（避免重复收集）
-	FString CookedPlatformDir = HotUpdateUtils::GetCookedPlatformDir(CurrentConfig.Platform, CurrentConfig.AndroidTextureFormat);
-	TArray<FHotUpdateResolvedAssetInfo> BaseAssets;
-	TArray<FHotUpdateResolvedAssetInfo> PatchAssets;
-
-	// 最小包模式下已预收集数据，无需重复调用；整包模式在下方收集
-	if (CurrentConfig.MinimalPackageConfig.bEnableMinimalPackage)
-	{
-		// 最小包模式：使用预收集的缓存数据
-		BaseAssets = ResolveAssetInfo(CachedWhitelistAssetPaths, CookedPlatformDir);
-		PatchAssets = ResolveAssetInfo(CurrentConfig.PreCollectedPatchAssetPaths, CookedPlatformDir);
-
-		// 预计算白名单目录的磁盘路径集合（用于区分 base/patch 非资产文件）
-		TArray<FString> WhitelistContentDirs;
-		for (const FDirectoryPath& Dir : CurrentConfig.MinimalPackageConfig.WhitelistDirectories)
-		{
-			if (!Dir.Path.IsEmpty())
-			{
-				FString DirPath = FPackageName::LongPackageNameToFilename(Dir.Path);
-				if (!DirPath.EndsWith(TEXT("/"))) DirPath += TEXT("/");
-				WhitelistContentDirs.Add(FPaths::ConvertRelativePathToFull(DirPath));
-			}
-		}
-
-		// 处理预收集的 Staged 文件
-		for (const FString& StagedFile : CurrentConfig.PreCollectedNonAssetFiles)
-		{
-			if (FPaths::FileExists(*StagedFile))
-			{
-				int64 FileSize = IFileManager::Get().FileSize(*StagedFile);
-				FString FileHash = UHotUpdateFileUtils::CalculateFileHash(StagedFile);
-				// 使用虚拟路径（/Game/...）而非绝对路径，确保跨机器一致
-				FString VirtualPath = FHotUpdatePackageHelper::FilePathToContentMountPath(StagedFile);
-				if (VirtualPath.IsEmpty())
-				{
-					VirtualPath = FPaths::ConvertRelativePathToFull(StagedFile);
-				}
-
-				// 白名单目录内的非资产文件 -> base，其余 -> patch
-				FString NormalizedFile = FPaths::ConvertRelativePathToFull(StagedFile);
-				bool bInWhitelist = false;
-				for (const FString& WhitelistDir : WhitelistContentDirs)
-				{
-					if (NormalizedFile.StartsWith(WhitelistDir, ESearchCase::IgnoreCase))
-					{
-						bInWhitelist = true;
-						break;
-					}
-				}
-
-				if (bInWhitelist)
-					BaseAssets.Add(FHotUpdateResolvedAssetInfo(VirtualPath, FileHash, FileSize));
-				else
-					PatchAssets.Add(FHotUpdateResolvedAssetInfo(VirtualPath, FileHash, FileSize));
-			}
-			else
-			{
-				UE_LOG(LogHotUpdateEditor, Warning, TEXT("Staged 文件不存在: %s"), *StagedFile);
-			}
-		}
-	}
-	else
-	{
-		// 整包模式：需要收集所有资源
-		FHotUpdatePackagingSettingsResult PackagingResult = FHotUpdatePackagingSettingsHelper::ParsePackagingSettings(true);
-		BaseAssets = ResolveAssetInfo(PackagingResult.AssetPaths, CookedPlatformDir);
-		// 整包模式下所有非资产文件都属于 base
-		for (const FString& StagedFile : PackagingResult.NonAssetPaths)
-		{
-			if (FPaths::FileExists(*StagedFile))
-			{
-				int64 FileSize = IFileManager::Get().FileSize(*StagedFile);
-				FString FileHash = UHotUpdateFileUtils::CalculateFileHash(StagedFile);
-				FString VirtualPath = FHotUpdatePackageHelper::FilePathToContentMountPath(StagedFile);
-				if (VirtualPath.IsEmpty())
-				{
-					VirtualPath = FPaths::ConvertRelativePathToFull(StagedFile);
-				}
-				BaseAssets.Add(FHotUpdateResolvedAssetInfo(VirtualPath, FileHash, FileSize));
-			}
-			else
-			{
-				UE_LOG(LogHotUpdateEditor, Warning, TEXT("Staged 文件不存在: %s"), *StagedFile);
-			}
-		}
-	}
-	
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("收集了 %d 个基础资源, %d 个热更资源用于差异计算"), BaseAssets.Num(), PatchAssets.Num());
 
-	// 5. 生成并保存 filemanifest.json
+	// 生成并保存 filemanifest.json
 	if (!BuildFileManifestJson(VersionDir, VersionObject, ChunksArray, BaseAssets, PatchAssets))
 	{
 		return false;
 	}
 
-	// 6. 注册版本信息
+	// 注册版本信息
 	FHotUpdateVersionManager VersionManager;
 	FHotUpdateEditorVersionInfo VersionInfo;
 	VersionInfo.VersionString = CurrentConfig.VersionString;
@@ -1234,7 +1246,7 @@ bool FHotUpdateBaseVersionBuilder::BuildManifestJson(
 	return true;
 }
 
-TArray<FHotUpdateResolvedAssetInfo> FHotUpdateBaseVersionBuilder::ResolveAssetInfo(const TArray<FString>& AssetPaths, const FString& CookedPlatformDir)
+TArray<FHotUpdateResolvedAssetInfo> FHotUpdateBaseVersionBuilder::ResolveAssetInfo(const TArray<FString>& AssetPaths)
 {
 	TArray<FHotUpdateResolvedAssetInfo> Result;
 	Result.Reserve(AssetPaths.Num());
@@ -1250,11 +1262,7 @@ TArray<FHotUpdateResolvedAssetInfo> FHotUpdateBaseVersionBuilder::ResolveAssetIn
 			continue;
 		}
 
-		// filePath 使用原始资产路径（/Game/... 或 /Engine/...），确保跨机器一致
-		int64 FileSize = IFileManager::Get().FileSize(*SourcePath);
-		FString FileHash = UHotUpdateFileUtils::CalculateFileHash(SourcePath);
-
-		Result.Emplace(OriginalAssetPath, FileHash, FileSize);
+		Result.Emplace(OriginalAssetPath, SourcePath);
 	}
 
 	return Result;

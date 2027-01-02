@@ -145,10 +145,11 @@ private:
 	 */
 	FString GenerateUATCommand();
 
-	/**
-	 * 打包完成后保存资源Hash清单
-	 */
-	bool SaveResourceHashesInGameThread();
+	/** UAT 结束后在游戏线程冻结路径，异步任务只在后台读取和计算哈希。 */
+	struct FManifestWork;
+	FString CollectManifestInputs(FManifestWork& Work) const;
+	FString HashManifestFiles(FManifestWork& Work) const;
+	bool SaveManifestsAndRegister(FManifestWork& Work);
 
 	/**
 	 * 解析平台打包输出目录（处理 Android 纹理格式命名）
@@ -187,12 +188,8 @@ private:
 	 */
 	void PreComputeChunkMapping();
 
-	/**
-	 * 解析资源磁盘路径并构建解析信息（消除 ConvertAssetPathToFileName 的冗余 GetCookedAssetPath 调用）
-	 */
-	static TArray<FHotUpdateResolvedAssetInfo> ResolveAssetInfo(
-		const TArray<FString>& AssetPaths,
-		const FString& CookedPlatformDir);
+	/** 解析源文件磁盘路径，保留清单使用的虚拟键。 */
+	static TArray<FHotUpdateResolvedAssetInfo> ResolveAssetInfo(const TArray<FString>& AssetPaths);
 
 	/**
 	 * 生成并保存 filemanifest.json（去重基础/热更资源的文件条目生成）
@@ -235,6 +232,9 @@ private:
 	std::atomic<bool> bIsCancelled;
 
 	friend class FHotUpdateLegacyBuilds;
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FHotUpdateLegacyManifestCancel;
+#endif
 	void FlushProgress();
 	bool bProgressDirty = false;
 	FCriticalSection ProgressCriticalSection;

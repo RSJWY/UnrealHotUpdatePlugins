@@ -42,7 +42,7 @@ private:
 	friend class FHotUpdateLegacyEarlyExit;
 #endif
 	void StartPatchAsync(const FHotUpdatePatchPackageConfig& Config, TFunctionRef<bool(FString&)> Collect);
-	FHotUpdatePatchPackageResult ExecuteBuild();
+	bool StopIfCancelled();
 
 	/** 合并资产和非资产差异报告 */
 	static FHotUpdateDiffReport MergeDiffReports(
@@ -108,6 +108,8 @@ private:
 		FHotUpdateDiffReport DiffReport;
 		TArray<FString> ChangedAssetPaths;
 		TArray<FString> ChangedNonAssetPaths;
+		// 差异阶段给出根包，游戏线程扩展依赖后交给增量 Cook；不改变实际入包集合。
+		TArray<FString> IncrementalCookPackages;
 		FString OutputDir;
 		FString PatchUtocPath;
 		FString PatchUcasPath;
@@ -119,6 +121,10 @@ private:
 
 	// === BuildPatchPackage 阶段函数 ===
 
+	bool PrepareChanges(FPatchBuildContext& Ctx);
+	bool ResolveIncrementalCook(FPatchBuildContext& Ctx);
+	FHotUpdatePatchPackageResult ExecuteBuild(FPatchBuildContext& Ctx);
+
 	/** 验证配置和基线；仅正式执行需要保留同一次读取的源记录和容器。 */
 	static bool LoadBaseFileManifest(const FHotUpdatePatchPackageConfig& Config,
 		FPatchBuildContext* OutContext, FString& OutErrorMessage);
@@ -126,7 +132,7 @@ private:
 	/** 阶段1: 验证配置、读取基础 Manifest、编译项目、Cook 资源 */
 	bool PrepareBuild(FPatchBuildContext& Ctx);
 
-	/** 阶段2: 收集资源、计算差异、增量 Cook */
+	/** 阶段2: 收集资源、计算差异、确定增量 Cook 根包 */
 	bool ComputeChanges(FPatchBuildContext& Ctx);
 
 	/** 阶段3: 确定输出目录、创建 Patch IoStore 容器 */

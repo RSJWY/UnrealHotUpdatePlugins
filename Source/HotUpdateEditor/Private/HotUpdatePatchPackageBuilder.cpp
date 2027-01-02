@@ -17,6 +17,7 @@
 #include "Dom/JsonValue.h"
 #include "HAL/PlatformFileManager.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Optional.h"
 #include "Misc/Paths.h"
 #include "Serialization/JsonSerializer.h"
 #include "Snapshot/SourceSnapshotReader.h"
@@ -37,26 +38,52 @@ FHotUpdatePatchPackageResult FHotUpdatePatchPackageBuilder::BuildPatchPackage(co
 	CurrentConfig.bSynchronousMode = true;
 	bIsBuilding = true;
 	bIsCancelled = false;
-	auto Result = ExecuteBuild();
+	FPatchBuildContext Ctx;
+	auto Result = PrepareChanges(Ctx) && ResolveIncrementalCook(Ctx)
+		? ExecuteBuild(Ctx) : MoveTemp(CurrentResult);
 	bIsBuilding = false;
 	return Result;
 }
 
-FHotUpdatePatchPackageResult FHotUpdatePatchPackageBuilder::ExecuteBuild()
+bool FHotUpdatePatchPackageBuilder::PrepareChanges(FPatchBuildContext& Ctx)
 {
 	CurrentResult = FHotUpdatePatchPackageResult();
-	FPatchBuildContext Ctx;
+	if (StopIfCancelled() || !PrepareBuild(Ctx)) return false;
+	return !StopIfCancelled() && ComputeChanges(Ctx);
+}
 
-	// 阶段1: 验证并读取基线、编译、Cook
-	if (!PrepareBuild(Ctx))
+bool FHotUpdatePatchPackageBuilder::ResolveIncrementalCook(FPatchBuildContext& Ctx)
+{
+	check(IsInGameThread());
+	if (StopIfCancelled()) return false;
+	if (Ctx.IncrementalCookPackages.IsEmpty()) return true;
+
+	auto AssetsWithDeps = FHotUpdatePackageHelper::CollectDependenciesAndFilterEngine(Ctx.IncrementalCookPackages);
+	if (StopIfCancelled()) return false;
+	if (AssetsWithDeps.IsEmpty())
 	{
-		return CurrentResult;
+		// CookAssets 的空集合指定全量 Cook，不能用来表示增量依赖采集失败。
+		CurrentResult = MakeErrorResult(TEXT("增量 Cook 依赖收集结果为空"));
+		return false;
 	}
+	Ctx.IncrementalCookPackages = MoveTemp(AssetsWithDeps);
+	return true;
+}
 
-	// 阶段2: 收集资源、计算差异、增量 Cook
-	if (!ComputeChanges(Ctx))
+FHotUpdatePatchPackageResult FHotUpdatePatchPackageBuilder::ExecuteBuild(FPatchBuildContext& Ctx)
+{
+	if (StopIfCancelled()) return CurrentResult;
+	const auto& AssetsWithDeps = Ctx.IncrementalCookPackages;
+	if (!AssetsWithDeps.IsEmpty())
 	{
-		return CurrentResult;
+		UpdateProgress(TEXT("增量 Cook 资源"), TEXT(""), 0, AssetsWithDeps.Num());
+		if (StopIfCancelled()) return CurrentResult;
+		if (!FHotUpdatePackageHelper::CookAssets(CurrentConfig.Platform, AssetsWithDeps, CurrentConfig.IoStoreConfig.bUseIoStore))
+		{
+			UE_LOG(LogHotUpdateEditor, Warning, TEXT("增量 Cook 失败"));
+			return MakeErrorResult(TEXT("Cook 资源失败"));
+		}
+		if (StopIfCancelled()) return CurrentResult;
 	}
 
 	// 阶段3: 确定输出目录、创建 Patch 容器
@@ -67,7 +94,7 @@ FHotUpdatePatchPackageResult FHotUpdatePatchPackageBuilder::ExecuteBuild()
 
 	// 阶段4: 解析基础容器、生成 Manifest、注册版本
 	FHotUpdatePatchPackageResult Result;
-	if (!BuildAndRegisterManifest(Ctx, Result))
+	if (StopIfCancelled() || !BuildAndRegisterManifest(Ctx, Result))
 	{
 		return CurrentResult;
 	}
@@ -95,24 +122,44 @@ void FHotUpdatePatchPackageBuilder::StartPatchAsync(const FHotUpdatePatchPackage
 	bIsCancelled = false;
 	CurrentConfig = Config;
 	CurrentConfig.bSynchronousMode = false;
-	FString Error;
-	if (!Collect(Error))
+	const auto Finish = [this](FHotUpdatePatchPackageResult Result)
 	{
 		bIsBuilding = false;
-		OnComplete.Broadcast(MakeErrorResult(Error));
-		return;
-	}
-	FHotUpdateLegacyBuilds::Start(AsShared(), [this] { return ExecuteBuild(); },
-		[this](FHotUpdatePatchPackageResult Result)
+		OnComplete.Broadcast(Result);
+	};
+	FString Error;
+	if (!Collect(Error)) return Finish(MakeErrorResult(Error));
+	if (StopIfCancelled()) return Finish(MoveTemp(CurrentResult));
+
+	auto Ctx = MakeShared<FPatchBuildContext>();
+	FHotUpdateLegacyBuilds::Start(AsShared(),
+		[this, Ctx]() -> TOptional<FHotUpdatePatchPackageResult>
 		{
-			bIsBuilding = false;
-			OnComplete.Broadcast(Result);
+			if (!PrepareChanges(*Ctx)) return MoveTemp(CurrentResult);
+			// 只有非空增量根包需要切回 GT；其余路径在本线程直接结束。
+			if (!Ctx->IncrementalCookPackages.IsEmpty()) return {};
+			return ExecuteBuild(*Ctx);
+		},
+		[this, Ctx, Finish](TOptional<FHotUpdatePatchPackageResult> Result)
+		{
+			if (Result.IsSet()) return Finish(MoveTemp(Result.GetValue()));
+			// 首段已 Join。保持构建中状态，采集完依赖再启动后段，不让后台等待 GT。
+			if (!ResolveIncrementalCook(*Ctx)) return Finish(MoveTemp(CurrentResult));
+			if (!FHotUpdateLegacyBuilds::CanStart()) return Finish(MakeErrorResult(TEXT("无法启动异步构建")));
+			FHotUpdateLegacyBuilds::Start(AsShared(), [this, Ctx] { return ExecuteBuild(*Ctx); }, Finish);
 		});
 }
 
 void FHotUpdatePatchPackageBuilder::CancelBuild()
 {
 	bIsCancelled = true;
+}
+
+bool FHotUpdatePatchPackageBuilder::StopIfCancelled()
+{
+	if (!bIsCancelled) return false;
+	CurrentResult = MakeErrorResult(TEXT("构建已取消"));
+	return true;
 }
 
 bool FHotUpdatePatchPackageBuilder::ValidateConfig(const FHotUpdatePatchPackageConfig& Config, FString& OutErrorMessage)
@@ -500,6 +547,7 @@ bool FHotUpdatePatchPackageBuilder::PrepareBuild(FPatchBuildContext& Ctx)
 	if (!CurrentConfig.bSkipBuild)
 	{
 		UpdateProgress(TEXT("编译项目"), TEXT(""), 0, 0);
+		if (StopIfCancelled()) return false;
 		if (!FHotUpdatePackageHelper::CompileProject(CurrentConfig.Platform))
 		{
 			CurrentResult = MakeErrorResult(TEXT("项目编译失败"));
@@ -511,7 +559,7 @@ bool FHotUpdatePatchPackageBuilder::PrepareBuild(FPatchBuildContext& Ctx)
 		UE_LOG(LogHotUpdateEditor, Log, TEXT("跳过编译步骤 (bSkipBuild = true)"));
 	}
 
-	// Cook 资源（增量模式延迟到 ComputeChanges 阶段）
+	// Cook 资源（增量模式延迟到差异计算和依赖收集之后）
 	if (!CurrentConfig.bSkipCook)
 	{
 		if (CurrentConfig.bIncrementalCook)
@@ -521,6 +569,7 @@ bool FHotUpdatePatchPackageBuilder::PrepareBuild(FPatchBuildContext& Ctx)
 		else
 		{
 			UpdateProgress(TEXT("Cook 资源"), TEXT(""), 0, 0);
+			if (StopIfCancelled()) return false;
 			if (!FHotUpdatePackageHelper::CookAssets(CurrentConfig.Platform, {}, CurrentConfig.IoStoreConfig.bUseIoStore))
 			{
 				CurrentResult = MakeErrorResult(TEXT("Cook 资源失败"));
@@ -578,11 +627,7 @@ bool FHotUpdatePatchPackageBuilder::ComputeChanges(FPatchBuildContext& Ctx)
 	UpdateProgress(TEXT("计算资产 Hash"), TEXT(""), 0, Ctx.AssetSourcePaths.Num());
 	for (int32 i = 0; i < Ctx.AssetSourcePaths.Num(); i++)
 	{
-		if (bIsCancelled)
-		{
-			CurrentResult = MakeErrorResult(TEXT("构建已取消"));
-			return false;
-		}
+		if (StopIfCancelled()) return false;
 
 		const FString& SourcePath = Ctx.AssetSourcePaths[i];
 		const FString* VirtualPath = Ctx.AbsolutePathToAssetPath.Find(SourcePath);
@@ -595,11 +640,7 @@ bool FHotUpdatePatchPackageBuilder::ComputeChanges(FPatchBuildContext& Ctx)
 	UpdateProgress(TEXT("计算非资产 Hash"), TEXT(""), 0, Ctx.NonAssetSourcePaths.Num());
 	for (int32 i = 0; i < Ctx.NonAssetSourcePaths.Num(); i++)
 	{
-		if (bIsCancelled)
-		{
-			CurrentResult = MakeErrorResult(TEXT("构建已取消"));
-			return false;
-		}
+		if (StopIfCancelled()) return false;
 
 		const FString& SourcePath = Ctx.NonAssetSourcePaths[i];
 		const FString* VirtualPath = Ctx.AbsolutePathToAssetPath.Find(SourcePath);
@@ -671,11 +712,12 @@ bool FHotUpdatePatchPackageBuilder::ComputeChanges(FPatchBuildContext& Ctx)
 		AssetDiffReport.AddedAssets.Num(), AssetDiffReport.ModifiedAssets.Num(),
 		NonAssetDiffReport.AddedAssets.Num(), NonAssetDiffReport.ModifiedAssets.Num());
 
-	// === 增量 Cook：在 Diff 之后执行 ===
-	if (CurrentConfig.bIncrementalCook && !CurrentConfig.bSkipCook)
+	// 这里只确定增量 Cook 根包，不在工作线程查询 AssetRegistry。
+	if (StopIfCancelled()) return false;
+	if (CurrentConfig.bIncrementalCook && !CurrentConfig.bSkipCook && !ChangedAssetPaths.IsEmpty())
 	{
 		// 提取修改资源（有 Cooked 输出，Hash 变了）
-		TArray<FString> AssetsToCook;
+		TArray<FString>& AssetsToCook = Ctx.IncrementalCookPackages;
 		TSet<FString> AddedAssetsSet;
 		UE_LOG(LogHotUpdateEditor, Display, TEXT("增量 Cook: ModifiedAssets.Num=%d"), Ctx.DiffReport.ModifiedAssets.Num());
 		for (const FHotUpdateAssetDiff& Diff : Ctx.DiffReport.ModifiedAssets)
@@ -736,19 +778,7 @@ bool FHotUpdatePatchPackageBuilder::ComputeChanges(FPatchBuildContext& Ctx)
 
 		UE_LOG(LogHotUpdateEditor, Display, TEXT("增量 Cook: 需要 Cook %d 个资源 (修改 %d + 新增)"), AssetsToCook.Num(), Ctx.DiffReport.ModifiedAssets.Num());
 
-		if (AssetsToCook.Num() > 0)
-		{
-			TArray<FString> AssetsWithDeps = FHotUpdatePackageHelper::CollectDependenciesAndFilterEngine(AssetsToCook);
-
-			UpdateProgress(TEXT("增量 Cook 资源"), TEXT(""), 0, AssetsWithDeps.Num());
-			if (!FHotUpdatePackageHelper::CookAssets(CurrentConfig.Platform, AssetsWithDeps, CurrentConfig.IoStoreConfig.bUseIoStore))
-			{
-				UE_LOG(LogHotUpdateEditor, Warning, TEXT("增量 Cook 失败"));
-				CurrentResult = MakeErrorResult(TEXT("Cook 资源失败"));
-				return false;
-			}
-		}
-		else
+		if (AssetsToCook.IsEmpty())
 		{
 			UE_LOG(LogHotUpdateEditor, Log, TEXT("增量 Cook: 没有需要 Cook 的资源变更"));
 		}
@@ -791,6 +821,7 @@ bool FHotUpdatePatchPackageBuilder::CreatePatchContainer(FPatchBuildContext& Ctx
 
 	// 创建 Patch IoStore 容器
 	UpdateProgress(TEXT("创建 Patch 容器"), TEXT(""), 0, (Ctx.ChangedAssetPaths.Num() + Ctx.ChangedNonAssetPaths.Num()));
+	if (StopIfCancelled()) return false;
 
 	if ((Ctx.ChangedAssetPaths.Num() + Ctx.ChangedNonAssetPaths.Num()) > 0)
 	{
