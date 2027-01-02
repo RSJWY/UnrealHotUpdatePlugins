@@ -4,13 +4,14 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Algo/Count.h"
 #include "Containers/StringConv.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
-#include "Tests/PatchTestFiles.h"
+#include "Tests/HotUpdatePipelineTestTrace.h"
 #include <filesystem>
 
 namespace HotUpdateWorkspaceTests
@@ -21,24 +22,8 @@ namespace HotUpdateWorkspaceTests
 	using EAction = EHotUpdateStepAction;
 	using EFile = EHotUpdateIntermediate;
 
-	struct FRoot : HotUpdateBaselineTests::FTestDirectory
-	{
-		FRoot() : FTestDirectory(FPlatformProcess::UserTempDir()) {}
-		~FRoot()
-		{
-			if (!bOwned) return;
-			// 只移除夹具下的已知空目录，失败现场及未知文件不作递归处理。
-			for (const FString& Project : { Root, Root / TEXT("A"), Root / TEXT("B") })
-			{
-				for (const TCHAR* Dir : { TEXT("Intermediate"), TEXT("Saved/HotUpdateBuild/Temp"),
-					TEXT("Saved/HotUpdateBuild"), TEXT("Saved") })
-				{
-					IFileManager::Get().DeleteDirectory(*(Project / Dir));
-				}
-				if (Project != Root) IFileManager::Get().DeleteDirectory(*Project);
-			}
-		}
-	};
+	using HotUpdatePipelineEvidence::FRoot;
+	using HotUpdatePipelineEvidence::FStepTrace;
 
 	struct FTool : IHotUpdateContainerTool
 	{
@@ -50,11 +35,10 @@ namespace HotUpdateWorkspaceTests
 		return { EAction::Continue, {}, Step.Role == ERole::Commit };
 	}
 
-	struct FProbe
+	struct FProbe : FStepTrace
 	{
 		int32 Steps = 0;
 		int32 Completed = 0;
-		FString Work;
 
 		FHotUpdatePipelineCallbacks Hooks()
 		{
@@ -62,12 +46,23 @@ namespace HotUpdateWorkspaceTests
 				[this](const FHotUpdateBuildStep& Step, FHotUpdateBuildContext& Context, const FHotUpdateBuildCancellation&)
 				{
 					++Steps;
-					Work = Context.ResolvedPaths.WorkingDirectory;
+					Enter(Step, Context);
 					return Pass(Step);
 				}, {}, [this](const FHotUpdateBuildOutcome&) { ++Completed; }
 			};
 		}
 	};
+
+	static void CheckRetry(FAutomationTestBase& Test, const FHotUpdateBuildRequest& Input, const FString& Project,
+		const FGuid& Previous, const FString& PreviousWork)
+	{
+		FProbe Retry;
+		const auto Next = FHotUpdateBuildPipeline(Input, MakeShared<FTool>(), EMode::Build, Retry.Hooks(), Project).Run();
+		Test.TestTrue(TEXT("同项目同输出重试，使用新目录且完成一次并释放"), Next.Status == EStatus::Succeeded
+			&& Next.IsNormalExit() && Next.RunId != Previous && Retry.Completed == 1 && Retry.Work != PreviousWork
+			&& Retry.Released() && Next.Diagnostics.IsEmpty());
+		Test.AddInfo(FString::Printf(TEXT("Retry previous=%s %s"), *Previous.ToString(), *Retry.Summary(Next, Retry.Completed)));
+	}
 
 	static FHotUpdateBuildRequest Request(const FString& Output)
 	{
@@ -101,6 +96,7 @@ namespace HotUpdateWorkspaceTests
 			}
 			Test.AddInfo(FString::Printf(TEXT("%s Run=%s status=%d steps=%d completions=%d"),
 				*Lock.ToString(), *Result.RunId.ToString(), int32(Result.Status), Probe.Steps, Probe.Completed));
+			Test.AddInfo(FString::Printf(TEXT("ProcessLock lock=%s %s"), *Lock.ToString(), *Probe.Summary(Result, Probe.Completed)));
 		}
 	}
 
@@ -185,6 +181,7 @@ bool FHotUpdatePipelineProcessLock::RunTest(const FString&)
 			&& Trace->Completed == 1 && Trace->Steps == 7 && !FPaths::DirectoryExists(Trace->Work));
 		AddInfo(FString::Printf(TEXT("Holder Run=%s status=%d completions=%d work=%s"),
 			*Result.RunId.ToString(), int32(Result.Status), Trace->Completed, *Trace->Work));
+		AddInfo(TEXT("ProcessLock owner ") + Trace->Summary(Result, Trace->Completed));
 	};
 	if (bLocal)
 	{
@@ -232,24 +229,33 @@ bool FHotUpdatePipelineBusy::RunTest(const FString&)
 	auto Panel = MakeShared<FHotUpdateBuildSubscription>();
 	auto Results = MakeShared<TArray<FGuid>>();
 	Panel->OnComplete = [Results](const FHotUpdateBuildOutcome& Result) { Results->Add(Result.RunId); };
-	const auto Execute = [](const FHotUpdateBuildStep& Step, FHotUpdateBuildContext&, const FHotUpdateBuildCancellation&)
+	const auto Active = MakeShared<FStepTrace>();
+	const auto Rejected = MakeShared<FStepTrace>();
+	const auto Execute = [](TSharedRef<FStepTrace> Trace)
 	{
-		return Pass(Step);
+		return [Trace](const FHotUpdateBuildStep& Step, FHotUpdateBuildContext& Context, const FHotUpdateBuildCancellation&)
+		{
+			Trace->Enter(Step, Context);
+			return Pass(Step);
+		};
 	};
-	const auto First = Service->Start({}, MakeShared<FTool>(), EMode::Build, Execute, Panel, Temp->Root);
-	const auto Second = Service->Start({}, MakeShared<FTool>(), EMode::Build, Execute, Panel, Temp->Root);
+	const auto First = Service->Start({}, MakeShared<FTool>(), EMode::Build, Execute(Active), Panel, Temp->Root);
+	const auto Second = Service->Start({}, MakeShared<FTool>(), EMode::Build, Execute(Rejected), Panel, Temp->Root);
 	TestTrue(TEXT("第二次提交立即被拒绝"), Second->Outcome.IsSet() && Second->Outcome->Status == EStatus::Blocked
 		&& Second->Outcome->Diagnostics.Num() == 1 && Second->Outcome->Diagnostics[0].Code == TEXT("Busy")
 		&& !First->Outcome.IsSet() && !First->Cancellation.IsCancellationRequested());
-	AddCommand(new FUntilCommand([this, Service, First, Second, Panel, Results, Temp]()
+	AddCommand(new FUntilCommand([this, Service, First, Second, Panel, Results, Temp, Active, Rejected]()
 	{
 		if (!Service->IsIdle()) return false;
 		TestTrue(TEXT("原订阅不被拒绝的请求覆盖，两轮均只通知一次"), First->Outcome.IsSet()
 			&& First->Outcome->Status == EStatus::Succeeded && First->Outcome->IsNormalExit()
+			&& Active->Calls.Num() == 7 && Active->Released() && Rejected->Calls.IsEmpty()
 			&& Results->Num() == 2 && (*Results)[0] == Second->RunId && (*Results)[1] == First->RunId);
-		FProbe Retry;
-		const auto Next = FHotUpdateBuildPipeline({}, MakeShared<FTool>(), EMode::Build, Retry.Hooks(), Temp->Root).Run();
-		TestTrue(TEXT("异步完成后同步重试"), Next.IsNormalExit() && Next.RunId != First->RunId && Retry.Completed == 1);
+		if (Second->Outcome.IsSet()) AddInfo(TEXT("Busy rejected ") + Rejected->Summary(
+			Second->Outcome.GetValue(), int32(Algo::Count(*Results, Second->RunId))));
+		if (First->Outcome.IsSet()) AddInfo(TEXT("Busy owner ") + Active->Summary(
+			First->Outcome.GetValue(), int32(Algo::Count(*Results, First->RunId))));
+		CheckRetry(*this, {}, Temp->Root, First->RunId, Active->Work);
 		return true;
 	}, [this]() { AddError(TEXT("Busy 等待超时")); return true; }, 15.f));
 	return true;
@@ -275,12 +281,17 @@ bool FHotUpdatePipelineCommitRace::RunTest(const FString&)
 		Hooks.Execute = [&](const FHotUpdateBuildStep& Step, FHotUpdateBuildContext& Context,
 			const FHotUpdateBuildCancellation& Cancel)
 		{
-			Trace.Work = Context.ResolvedPaths.WorkingDirectory;
+			Trace.Enter(Step, Context);
 			if (Step.Role == ERole::Commit)
 			{
 				++Commits;
 				TestFalse(TEXT("提交中不能再接受取消"), Cancel.RequestCancel());
-				if (Expected == EStatus::Failed) return FHotUpdateStepResult{};
+				if (Expected == EStatus::Failed)
+				{
+					FHotUpdateStepResult Failure;
+					Failure.Diagnostics.Add({ TEXT("InjectedCommitFailure"), EHotUpdateDiagnosticSeverity::Error, {}, {}, {}, {} });
+					return Failure;
+				}
 			}
 			return Pass(Step);
 		};
@@ -290,10 +301,13 @@ bool FHotUpdatePipelineCommitRace::RunTest(const FString&)
 		const auto Result = Pipeline.Run();
 		Pipeline.Run();
 		TestTrue(TEXT("按实际提交或失败结果结束"), Result.Status == Expected && Trace.Completed == 1
-			&& Commits == int32(Expected != EStatus::Cancelled) && !FPaths::DirectoryExists(Trace.Work)
+			&& Commits == int32(Expected != EStatus::Cancelled) && Trace.Released()
+			&& Trace.Calls.Num() == 6 + Commits && Result.Diagnostics.Num() == int32(Expected == EStatus::Failed)
+			&& (Expected != EStatus::Failed || (Result.Diagnostics[0].Code == TEXT("InjectedCommitFailure")
+				&& Result.Diagnostics[0].Step == TEXT("CommitAndRegister")))
 			&& !Pipeline.GetCancellation().RequestCancel());
-		AddInfo(FString::Printf(TEXT("Run=%s status=%d commits=%d completions=%d"), *Result.RunId.ToString(),
-			int32(Result.Status), Commits, Trace.Completed));
+		AddInfo(FString::Printf(TEXT("CommitRace commits=%d %s"), Commits, *Trace.Summary(Result, Trace.Completed)));
+		CheckRetry(*this, {}, Temp.Root, Result.RunId, Trace.Work);
 	}
 	return true;
 }
@@ -367,10 +381,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHotUpdatePipelineCancelDuringWork, "HotUpdate.
 bool FHotUpdatePipelineCancelDuringWork::RunTest(const FString&)
 {
 	using namespace HotUpdateWorkspaceTests;
-	struct FDelayedTool final : IHotUpdateContainerTool
+	struct FDelayedTool final : IHotUpdateContainerTool, FStepTrace
 	{
 		TOptional<FHotUpdateBuildCancellation> Cancel;
-		FString Work;
 		std::atomic<bool> Entered{false};
 		std::atomic<bool> SawCancel{false};
 		std::atomic<bool> AllowExit{false};
@@ -412,9 +425,9 @@ bool FHotUpdatePipelineCancelDuringWork::RunTest(const FString&)
 	const auto Handle = Service->Start(Input, Tool, EMode::Build,
 		[Tool](const FHotUpdateBuildStep& Step, FHotUpdateBuildContext& Context, const FHotUpdateBuildCancellation& Cancel)
 		{
+			Tool->Enter(Step, Context);
 			if (Step.StepId == TEXT("Cook"))
 			{
-				Tool->Work = Context.ResolvedPaths.WorkingDirectory;
 				Tool->Cancel.Emplace(Cancel);
 				FHotUpdateContainerToolInput ToolInput;
 				ToolInput.OutputPath = Tool->Work / TEXT("late.tmp");
@@ -423,7 +436,7 @@ bool FHotUpdatePipelineCancelDuringWork::RunTest(const FString&)
 			else if (Tool->Exited.load()) ++Tool->LaterSteps;
 			return Pass(Step);
 		}, Panel, Temp->Root);
-	AddCommand(new FUntilCommand([this, Service, Panel, Handle, Tool, Temp]()
+	AddCommand(new FUntilCommand([this, Service, Panel, Handle, Tool, Temp, Input]()
 	{
 		if (!Service->IsIdle())
 		{
@@ -446,12 +459,12 @@ bool FHotUpdatePipelineCancelDuringWork::RunTest(const FString&)
 			&& Tool->bLastWrite && Tool->bCompletedAfterExit && Tool->Completions == 1 && Tool->LaterSteps == 0
 			&& Handle->Outcome.IsSet() && Handle->Outcome->Status == EStatus::Cancelled
 			&& Handle->Outcome->Diagnostics.IsEmpty() && !Handle->Cancellation.RequestCancel());
-		FProbe Retry;
-		const auto Next = FHotUpdateBuildPipeline({}, MakeShared<FTool>(), EMode::Build, Retry.Hooks(), Temp->Root).Run();
-		TestTrue(TEXT("工具退出后使用新目录重试"), Next.IsNormalExit() && Retry.Work != Tool->Work);
+		TestTrue(TEXT("未进入注册，工具退出后清理"), !Tool->Calls.Contains(FName(TEXT("CommitAndRegister"))) && Tool->Released());
 		AddInfo(FString::Printf(TEXT("Run=%s sawCancel=%d lateWrite=%d afterExit=%d laterSteps=%d completions=%d"),
 			*Handle->RunId.ToString(), int32(Tool->SawCancel.load()), int32(Tool->bLastWrite),
 			int32(Tool->bCompletedAfterExit), Tool->LaterSteps, Tool->Completions));
+		if (Handle->Outcome.IsSet()) AddInfo(TEXT("CancelDuringWork ") + Tool->Summary(Handle->Outcome.GetValue(), Tool->Completions));
+		CheckRetry(*this, Input, Temp->Root, Handle->RunId, Tool->Work);
 		return true;
 	}, [this, Tool]()
 	{

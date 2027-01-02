@@ -6,6 +6,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "Misc/Optional.h"
+#include "Tests/HotUpdatePipelineTestTrace.h"
 
 namespace HotUpdatePipelineTests
 {
@@ -44,15 +45,17 @@ namespace HotUpdatePipelineTests
 	};
 
 	// 只用于本文件的同步/手动单步测试，不跨线程保存测试栈引用。
-	struct FRecorder
+	struct FRecorder : HotUpdatePipelineEvidence::FStepTrace
 	{
 		TSharedRef<FTool> Tool = MakeShared<FTool>();
-		TArray<FName> Calls;
 		TArray<FHotUpdateBuildProgress> Progress;
 		int32 Completions = 0;
+		int32 Bodies = 0;
+		int32 Registrations = 0;
 		FGuid RunId;
 		EStatus Final = EStatus::Failed;
 		int32 InjectAt = INDEX_NONE;
+		bool bInjectBeforeBody = false;
 		FHotUpdateStepResult Injected;
 		bool bSameContext = true;
 		bool bValidMetadata = true;
@@ -64,24 +67,27 @@ namespace HotUpdatePipelineTests
 			Hooks.Execute = [this](const FHotUpdateBuildStep& Step, FHotUpdateBuildContext& Context,
 				const FHotUpdateBuildCancellation& Cancellation)
 			{
-				if (Calls.IsEmpty())
+				const int32 Index = Calls.Num();
+				Enter(Step, Context);
+				if (Index == InjectAt && bInjectBeforeBody) return Injected;
+				if (Index == 0)
 				{
 					RunId = Context.RunId;
 					bSameContext = Context.Artifacts.AssetCount == 0 && !Context.Diff.IsSet();
 					Context.Diff.Emplace().TargetVersion = Context.Request->TargetVersion;
 					Context.RootBaseVersion = TEXT("root");
 				}
-				bSameContext &= Context.RunId == RunId && Context.Artifacts.AssetCount == Calls.Num()
+				bSameContext &= Context.RunId == RunId && Context.Artifacts.AssetCount == Index
 					&& !Cancellation.IsCancellationRequested();
 				bValidMetadata &= Step.Input == Input && !Step.Output.IsNone() && !Step.StepId.IsNone();
 				Input = Step.Output;
 				++Context.Artifacts.AssetCount;
-				if (Calls.Add(Step.StepId) == InjectAt)
-				{
-					return Injected;
-				}
+				++Bodies;
+				// 完成处故障发生在替身产出后、交还结果前；没有真实发布或注册。
+				if (Step.StepId == TEXT("CommitAndRegister")) ++Registrations;
+				if (Index == InjectAt) return Injected;
 				FHotUpdateStepResult Result;
-				Result.Action = Step.Role == ERole::Optional ? EAction::Skipped : EAction::Continue;
+				Result.Action = Work.IsEmpty() && Step.Role == ERole::Optional ? EAction::Skipped : EAction::Continue;
 				Result.bCommitted = Step.Role == ERole::Commit;
 				return Result;
 			};
@@ -98,6 +104,18 @@ namespace HotUpdatePipelineTests
 			return Hooks;
 		}
 	};
+
+	static void CheckRetry(FAutomationTestBase& Test, const FRoute& Route, const FString& Project,
+		const FHotUpdateBuildRequest& Request, const FGuid& Previous)
+	{
+		FRecorder Retry;
+		const auto Next = FHotUpdateBuildPipeline(Request, Retry.Tool, EMode::Build, Retry.Callbacks(), Project).Run();
+		Test.TestTrue(TEXT("同项目同输出立即重试，全新上下文，完成一次并释放"), Next.Status == EStatus::Succeeded
+			&& Next.RunId != Previous && Next.Diagnostics.IsEmpty() && Retry.Calls == Route.Ids && Retry.bSameContext
+			&& Retry.Completions == 1 && Retry.Final == Next.Status && Retry.Released()
+			&& Retry.Registrations == int32(Route.Kind != EKind::Custom));
+		Test.AddInfo(FString::Printf(TEXT("Retry previous=%s %s"), *Previous.ToString(), *Retry.Summary(Next, Retry.Completions)));
+	}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHotUpdatePipelineOrderedSteps, "HotUpdate.Core.Pipeline.OrderedSteps",
@@ -138,6 +156,7 @@ bool FHotUpdatePipelineOrderedSteps::RunTest(const FString&)
 					&& Item.bCanCancel == (bPreview || Index + 1 < Count) && Result.StepDurations.Contains(Item.StepId));
 			}
 			TestEqual(TEXT("不调用真实工具"), Record.Tool->Calls, 0);
+			AddInfo(FString::Printf(TEXT("OrderedSteps preview=%d %s"), int32(bPreview), *Record.Summary(Result, Record.Completions)));
 		}
 	}
 	return true;
@@ -149,32 +168,82 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHotUpdatePipelineFailEachStep, "HotUpdate.Core
 bool FHotUpdatePipelineFailEachStep::RunTest(const FString&)
 {
 	using namespace HotUpdatePipelineTests;
+	HotUpdatePipelineEvidence::FRoot Temp;
+	if (!TestTrue(TEXT("独立临时根"), Temp.bOwned)) return false;
+	int32 Cases = 0;
 	for (const FRoute& Route : Routes)
 	{
 		FHotUpdateBuildRequest Request;
 		Request.Kind = Route.Kind;
+		Request.OutputRoot = Temp.Root / TEXT("Output");
 		for (int32 Index = 0; Index < Route.Ids.Num(); ++Index)
 		{
-			FRecorder Record;
-			Record.InjectAt = Index;
-			Record.Injected.Action = EAction::Failed;
-			Record.Injected.Diagnostics = {
-				{ TEXT("FirstError"), EHotUpdateDiagnosticSeverity::Error, {}, {}, {}, {} },
-				{ TEXT("LastInfo"), EHotUpdateDiagnosticSeverity::Info, {}, {}, {}, {} }
-			};
-			FHotUpdateBuildPipeline Run(Request, Record.Tool, EMode::InMemoryTest, Record.Callbacks());
-			const auto Failed = Run.Run();
-			Run.Advance();
-			TestTrue(*Route.Ids[Index].ToString(), Record.Calls == TArray<FName>(Route.Ids.GetData(), Index + 1)
-				&& Run.IsFinished() && !Run.NextStep() && Record.Completions == 1 && Record.Final == EStatus::Failed
-				&& Failed.Status == EStatus::Failed && !Failed.IsNormalExit() && Failed.Artifacts.AssetCount == 0);
-			TestTrue(TEXT("保留首错和后续提示"), Failed.Diagnostics.Num() == 2 && Failed.Diagnostics[0].Code == TEXT("FirstError")
-				&& Failed.Diagnostics[0].Step == Route.Ids[Index] && Failed.Diagnostics[1].Code == TEXT("LastInfo"));
-			FRecorder Retry;
-			const auto Next = FHotUpdateBuildPipeline(Request, Retry.Tool, EMode::InMemoryTest, Retry.Callbacks()).Run();
-			TestTrue(TEXT("重试从全新上下文开始"), Next.Status == EStatus::Succeeded && Next.RunId != Failed.RunId
-				&& Next.Diagnostics.IsEmpty() && Retry.Calls == Route.Ids && Retry.bSameContext && Retry.Completions == 1);
+			for (const bool bStart : { true, false })
+			{
+				++Cases;
+				FRecorder Record;
+				Record.InjectAt = Index;
+				Record.bInjectBeforeBody = bStart;
+				Record.Injected.Action = EAction::Failed;
+				Record.Injected.Diagnostics = {
+					{ TEXT("FirstError"), EHotUpdateDiagnosticSeverity::Error, {}, {}, {}, {} },
+					{ TEXT("LastInfo"), EHotUpdateDiagnosticSeverity::Info, {}, {}, {}, {} }
+				};
+				FHotUpdateBuildPipeline Run(Request, Record.Tool, EMode::Build, Record.Callbacks(), Temp.Root);
+				const auto Failed = Run.Run();
+				Run.Advance();
+				TestTrue(*Route.Ids[Index].ToString(), Record.Calls == TArray<FName>(Route.Ids.GetData(), Index + 1)
+					&& Record.Bodies == Index + int32(!bStart) && Record.Progress.Num() == Index + 1
+					&& Run.IsFinished() && !Run.NextStep() && Record.Completions == 1 && Record.Final == EStatus::Failed
+					&& Failed.Status == EStatus::Failed && !Failed.IsNormalExit() && Failed.Artifacts.AssetCount == 0
+					&& Record.Released());
+				TestTrue(TEXT("保留首错和后续提示"), Failed.Diagnostics.Num() == 2 && Failed.Diagnostics[0].Code == TEXT("FirstError")
+					&& Failed.Diagnostics[0].Step == Route.Ids[Index] && Failed.Diagnostics[1].Code == TEXT("LastInfo"));
+				AddInfo(FString::Printf(TEXT("FailEachStep phase=%s at=%s bodies=%d laterSteps=%d %s"),
+					bStart ? TEXT("start") : TEXT("finish"), *Route.Ids[Index].ToString(), Record.Bodies,
+					Record.Calls.Num() - Index - 1, *Record.Summary(Failed, Record.Completions)));
+				CheckRetry(*this, Route, Temp.Root, Request, Failed.RunId);
+			}
 		}
+	}
+	TestEqual(TEXT("三条路径 26 步各两个断点"), Cases, 52);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHotUpdatePipelineCancelBeforeStep, "HotUpdate.Core.Pipeline.CancelBeforeStep",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::EngineFilter)
+
+bool FHotUpdatePipelineCancelBeforeStep::RunTest(const FString&)
+{
+	using namespace HotUpdatePipelineTests;
+	HotUpdatePipelineEvidence::FRoot Temp;
+	if (!TestTrue(TEXT("独立临时根"), Temp.bOwned)) return false;
+	const auto& Route = Routes[1];
+	FHotUpdateBuildRequest Request;
+	Request.Kind = EKind::Patch;
+	Request.OutputRoot = Temp.Root / TEXT("Output");
+	for (FName Target : { FName(TEXT("PlanPatch")), FName(TEXT("Cook")), FName(TEXT("WritePatchManifests")) })
+	{
+		const int32 Index = Route.Ids.IndexOfByKey(Target);
+		if (!TestTrue(TEXT("取消点存在且前面已有步骤"), Index > 0)) return false;
+		FRecorder Record;
+		auto Hooks = Record.Callbacks();
+		TOptional<FHotUpdateBuildCancellation> Handle;
+		bool bAccepted = false;
+		Hooks.OnProgress = [&](FHotUpdateBuildProgress Event)
+		{
+			if (Event.StepId == Target) bAccepted = Event.bCanCancel && Handle->RequestCancel();
+		};
+		FHotUpdateBuildPipeline Run(Request, Record.Tool, EMode::Build, MoveTemp(Hooks), Temp.Root);
+		Handle.Emplace(Run.GetCancellation());
+		const auto Result = Run.Run();
+		Run.Advance();
+		TestTrue(*Target.ToString(), bAccepted && Result.Status == EStatus::Cancelled && !Result.IsNormalExit()
+			&& Result.Diagnostics.IsEmpty() && Record.Final == Result.Status && Record.Completions == 1
+			&& Record.Calls == TArray<FName>(Route.Ids.GetData(), Index) && Record.Registrations == 0 && Record.Released());
+		AddInfo(FString::Printf(TEXT("CancelBeforeStep at=%s accepted=%d registrations=%d %s"), *Target.ToString(),
+			int32(bAccepted), Record.Registrations, *Record.Summary(Result, Record.Completions)));
+		CheckRetry(*this, Route, Temp.Root, Request, Result.RunId);
 	}
 	return true;
 }
@@ -185,6 +254,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHotUpdatePipelineTerminals, "HotUpdate.Core.Pi
 bool FHotUpdatePipelineTerminals::RunTest(const FString&)
 {
 	using namespace HotUpdatePipelineTests;
+	HotUpdatePipelineEvidence::FRoot Temp;
+	if (!TestTrue(TEXT("独立临时根"), Temp.bOwned)) return false;
 	FHotUpdateBuildRequest Request;
 	Request.Kind = EKind::Patch;
 	const auto& Patch = Routes[1].Ids;
@@ -198,9 +269,17 @@ bool FHotUpdatePipelineTerminals::RunTest(const FString&)
 		{
 			Record.Injected.Diagnostics.Add({ TEXT("IncompleteScan"), EHotUpdateDiagnosticSeverity::Error, {}, {}, {}, {} });
 		}
-		const auto Result = FHotUpdateBuildPipeline(Request, Record.Tool, EMode::InMemoryTest, Record.Callbacks()).Run();
+		const auto Result = FHotUpdateBuildPipeline(Request, Record.Tool, EMode::Build, Record.Callbacks(), Temp.Root).Run();
 		TestTrue(*Patch[Index].ToString(), Result.Status == Expected && Record.Final == Expected && Record.Completions == 1
-			&& Record.Calls == TArray<FName>(Patch.GetData(), Index + 1) && Result.IsNormalExit() == (Expected == EStatus::NoChanges));
+			&& Record.Calls == TArray<FName>(Patch.GetData(), Index + 1) && Result.IsNormalExit() == (Expected == EStatus::NoChanges)
+			&& Record.Released());
+		if (Expected == EStatus::NoChanges || Expected == EStatus::Blocked)
+		{
+			TestTrue(TEXT("分析早停不进入工具或注册步骤"), Record.Tool->Calls == 0 && Record.Registrations == 0);
+			AddInfo(FString::Printf(TEXT("AnalysisStop tools=%d registrations=%d %s"), Record.Tool->Calls,
+				Record.Registrations, *Record.Summary(Result, Record.Completions)));
+			CheckRetry(*this, Routes[1], Temp.Root, Request, Result.RunId);
+		}
 	};
 	CheckStop(1, EAction::StopNoChanges, EStatus::NoChanges);
 	CheckStop(1, EAction::Blocked, EStatus::Blocked, true);
