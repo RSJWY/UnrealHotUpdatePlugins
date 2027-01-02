@@ -4,11 +4,16 @@
 
 #include "Build/HotUpdateBuildRequest.h"
 #include "Containers/Map.h"
+#include "Misc/Guid.h"
 #include "Misc/Timespan.h"
+#include "Templates/SharedPointer.h"
 #include "UObject/NameTypes.h"
 
+struct FHotUpdatePatchPlan;
+
 enum class EHotUpdateDiagnosticSeverity : uint8 { Info, Warning, Error };
-enum class EHotUpdateBuildStatus : uint8 { Failed, Blocked, Cancelled, NoChanges, Succeeded };
+// Ready 仅表示只读预览可继续；正式构建只有确认提交后才能返回 Succeeded。
+enum class EHotUpdateBuildStatus : uint8 { Failed, Blocked, Cancelled, NoChanges, Succeeded, Ready };
 
 struct FHotUpdateDiagnostic
 {
@@ -67,4 +72,16 @@ struct FHotUpdateBuildOutcome
 	EHotUpdateBuildPlatform Platform = EHotUpdateBuildPlatform::Windows;
 	FHotUpdateBuildDiff Diff;
 	TMap<FName, FTimespan> StepDurations;
+	FGuid RunId;
+	TSharedPtr<const FHotUpdatePatchPlan> Plan;
+
+	/** 命令行正常退出不代表生成了新版本。 */
+	bool IsNormalExit() const
+	{
+		return (Status == EHotUpdateBuildStatus::Succeeded || Status == EHotUpdateBuildStatus::NoChanges
+			|| Status == EHotUpdateBuildStatus::Ready) && !Diagnostics.ContainsByPredicate([](const auto& Item)
+		{
+			return Item.Severity == EHotUpdateDiagnosticSeverity::Error;
+		});
+	}
 };
