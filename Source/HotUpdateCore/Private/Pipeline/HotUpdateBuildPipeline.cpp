@@ -186,7 +186,9 @@ bool FHotUpdateBuildPipeline::Advance()
 		};
 	}
 	const double Start = FPlatformTime::Seconds();
+	Context.bInCommitStep = bCommit;
 	FHotUpdateStepResult Result = Hooks.Execute(*Step, Context, Cancellation);
+	Context.bInCommitStep = false;
 	Context.ReportItems = nullptr;
 	Outcome.StepDurations.Add(Step->StepId, FTimespan::FromSeconds(FPlatformTime::Seconds() - Start));
 	bool bError = false;

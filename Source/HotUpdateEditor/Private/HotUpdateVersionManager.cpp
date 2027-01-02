@@ -3,9 +3,30 @@
 #include "HotUpdateVersionManager.h"
 #include "HotUpdateEditor.h"
 #include "HotUpdateUtils.h"
-#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
-#include "JsonObjectConverter.h"
+#include "Version/HotUpdateRegistry.h"
+
+bool FHotUpdateVersionManager::CheckNewTarget(const FString& Version, EHotUpdatePlatform Platform,
+	const TArray<FString>& Directories, FString& OutError)
+{
+	FHotUpdateRegistrySnapshot Table;
+	TArray<FHotUpdateDiagnostic> Diagnostics;
+	if (!HotUpdateRegistry::Read(FHotUpdateBuildPaths(), Table, Diagnostics))
+	{
+		OutError = TEXT("无法核实版本注册表，未写入目标目录。");
+		return false;
+	}
+	if (Table.Contains(Version, static_cast<EHotUpdateBuildPlatform>(Platform))
+		|| Directories.ContainsByPredicate([](const FString& Dir)
+		{
+			return FPaths::DirectoryExists(Dir) || FPaths::FileExists(Dir);
+		}))
+	{
+		OutError = FString::Printf(TEXT("[TargetExists] %s 在该平台已有目录或注册记录，请改用新版本或先通过版本管理清理。"), *Version);
+		return false;
+	}
+	return true;
+}
 
 bool FHotUpdateVersionManager::RegisterVersion(const FHotUpdateEditorVersionInfo& VersionInfo)
 {
@@ -16,18 +37,7 @@ bool FHotUpdateVersionManager::RegisterVersion(const FHotUpdateEditorVersionInfo
 
 	FScopeLock Lock(&RegistryLock);
 
-	// 加载注册表
-	if (!bRegistryLoaded)
-	{
-		LoadVersionRegistry();
-	}
-
-	// 添加或更新版本
-	TMap<EHotUpdatePlatform, FHotUpdateEditorVersionInfo>& PlatformMap = VersionRegistry.FindOrAdd(VersionInfo.VersionString);
-	PlatformMap.Add(VersionInfo.Platform, VersionInfo);
-
-	// 保存注册表
-	return SaveVersionRegistry();
+	return UpdateRegistry(&VersionInfo, {}, VersionInfo.Platform);
 }
 
 bool FHotUpdateVersionManager::UnregisterVersion(const FString& VersionString, EHotUpdatePlatform Platform)
@@ -44,33 +54,7 @@ bool FHotUpdateVersionManager::UnregisterVersions(const TArray<FString>& Version
 
 	FScopeLock Lock(&RegistryLock);
 
-	if (!bRegistryLoaded)
-	{
-		LoadVersionRegistry();
-	}
-
-	bool bFoundAny = false;
-	TSet<FString> VisitedVersions;
-	for (const FString& VersionString : VersionStrings)
-	{
-		if (VersionString.IsEmpty() || VisitedVersions.Contains(VersionString))
-		{
-			continue;
-		}
-		VisitedVersions.Add(VersionString);
-
-		if (TMap<EHotUpdatePlatform, FHotUpdateEditorVersionInfo>* PlatformMap = VersionRegistry.Find(VersionString))
-		{
-			PlatformMap->Remove(Platform);
-			bFoundAny = true;
-			if (PlatformMap->Num() == 0)
-			{
-				VersionRegistry.Remove(VersionString);
-			}
-		}
-	}
-
-	return bFoundAny && SaveVersionRegistry();
+	return UpdateRegistry(nullptr, VersionStrings, Platform);
 }
 
 TArray<FHotUpdateEditorVersionInfo> FHotUpdateVersionManager::GetVersionHistory(const EHotUpdatePlatform Platform)
@@ -234,150 +218,92 @@ void FHotUpdateVersionManager::ReloadRegistry()
 
 bool FHotUpdateVersionManager::LoadVersionRegistry()
 {
-	const FString NewRegistryPath = HotUpdateUtils::GetBuildRootDir() / TEXT("VersionRegistry.json");
-	const TArray<FString> CandidatePaths =
+	return UpdateRegistry(nullptr, {}, EHotUpdatePlatform::Windows);
+}
+
+bool FHotUpdateVersionManager::UpdateRegistry(const FHotUpdateEditorVersionInfo* Add,
+	const TArray<FString>& RemoveVersions, EHotUpdatePlatform Platform)
+{
+	const FHotUpdateBuildPaths Paths(RegistrySavedDir.IsEmpty() ? FPaths::ProjectSavedDir() : RegistrySavedDir);
+	TArray<FHotUpdateDiagnostic> Diagnostics;
+	const auto Report = [&]
 	{
-		NewRegistryPath,
-		GetVersionRootDir() / TEXT("VersionRegistry.json"),
-		HotUpdateUtils::GetLegacyVersionRootDir() / TEXT("VersionRegistry.json"),
+		for (const auto& Diagnostic : Diagnostics)
+		{
+			UE_LOG(LogHotUpdateEditor, Warning, TEXT("[%s] %s: %s %s"), *Diagnostic.Code.ToString(),
+				*Diagnostic.ResourceKey, *Diagnostic.Message, *Diagnostic.Remedy);
+		}
+	};
+	const auto Publish = [this](const FHotUpdateRegistrySnapshot& Table)
+	{
+		decltype(VersionRegistry) Next;
+		for (const auto& Row : Table.Records)
+		{
+			FHotUpdateEditorVersionInfo Info;
+			Info.VersionString = Row.VersionString;
+			Info.PackageKind = Row.Kind == EHotUpdateBuildKind::Base ? EHotUpdatePackageKind::Base : EHotUpdatePackageKind::Patch;
+			Info.BaseVersion = Row.BaseVersion;
+			Info.Platform = static_cast<EHotUpdatePlatform>(Row.Platform);
+			Info.CreatedTime = Row.CreatedTime;
+			Info.FileManifestPath = Row.FileManifestPath;
+			Info.UtocPath = Row.UtocPath;
+			Info.AssetCount = Row.AssetCount;
+			Info.PackageSize = Row.PackageSize;
+			Next.FindOrAdd(Row.VersionString).Add(Info.Platform, Info);
+		}
+		VersionRegistry = MoveTemp(Next);
+		bRegistryLoaded = true;
 	};
 
-	FString RegistryPath;
-	for (const FString& Candidate : CandidatePaths)
+	// 不能在另一个管理器保存后，拿本实例上次读到的旧表覆盖它。
+	FHotUpdateRegistrySnapshot Original;
+	if (!HotUpdateRegistry::Read(Paths, Original, Diagnostics))
 	{
-		if (FPaths::FileExists(Candidate))
-		{
-			RegistryPath = Candidate;
-			break;
-		}
+		bRegistryLoaded = false;
+		Report();
+		return false;
 	}
-
-	if (RegistryPath.IsEmpty())
+	const bool bLoad = !Add && RemoveVersions.IsEmpty();
+	if (bLoad && !Original.bNeedsMigration)
 	{
-		bRegistryLoaded = true;
+		Publish(Original);
 		return true;
 	}
 
-	FString JsonString;
-	if (!FFileHelper::LoadFileToString(JsonString, *RegistryPath))
+	FHotUpdateRegistryCandidate Candidate;
+	bool bPrepared;
+	if (Add)
 	{
-		UE_LOG(LogHotUpdateEditor, Warning, TEXT("无法加载版本注册表: %s"), *RegistryPath);
-		return false;
+		FHotUpdateRegistryRecord Record;
+		Record.VersionString = Add->VersionString;
+		Record.Kind = static_cast<EHotUpdateBuildKind>(Add->PackageKind);
+		Record.BaseVersion = Add->BaseVersion;
+		Record.Platform = static_cast<EHotUpdateBuildPlatform>(Add->Platform);
+		Record.CreatedTime = Add->CreatedTime;
+		Record.FileManifestPath = Add->FileManifestPath;
+		Record.UtocPath = Add->UtocPath;
+		Record.AssetCount = Add->AssetCount;
+		Record.PackageSize = Add->PackageSize;
+		bPrepared = HotUpdateRegistry::Prepare(Original, Record, Candidate, Diagnostics);
+	}
+	else
+	{
+		bPrepared = HotUpdateRegistry::PrepareMaintenance(Original, RemoveVersions,
+			static_cast<EHotUpdateBuildPlatform>(Platform), Candidate, Diagnostics);
 	}
 
-	TSharedPtr<FJsonObject> RootObject;
-	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonString);
-
-	if (!FJsonSerializer::Deserialize(Reader, RootObject) || !RootObject.IsValid())
+	FHotUpdateRegistrySnapshot ReadBack;
+	if (bPrepared && HotUpdateRegistry::Replace(Paths, Original, Candidate, ReadBack, Diagnostics))
 	{
-		UE_LOG(LogHotUpdateEditor, Warning, TEXT("无法解析版本注册表: %s"), *RegistryPath);
-		return false;
+		Publish(ReadBack);
+		return true;
 	}
-
-	VersionRegistry.Empty();
-	bool bMigrated = !RegistryPath.Equals(NewRegistryPath, ESearchCase::IgnoreCase);
-
-	const TArray<TSharedPtr<FJsonValue>>* VersionsArray;
-	if (RootObject->TryGetArrayField(TEXT("versions"), VersionsArray))
-	{
-		for (const TSharedPtr<FJsonValue>& VersionValue : *VersionsArray)
-		{
-			TSharedPtr<FJsonObject> VersionObj = VersionValue->AsObject();
-			if (!VersionObj.IsValid()) continue;
-
-			FHotUpdateEditorVersionInfo Info;
-			Info.VersionString = VersionObj->GetStringField(TEXT("versionString"));
-			Info.PackageKind = static_cast<EHotUpdatePackageKind>(VersionObj->GetIntegerField(TEXT("packageKind")));
-			Info.BaseVersion = VersionObj->GetStringField(TEXT("baseVersion"));
-
-				int32 PlatformIndex = VersionObj->GetIntegerField(TEXT("platform"));
-				// 边界验证：确保平台索引在有效范围内（枚举末尾为 Linux，新增平台时同步这里）
-				const int32 MaxPlatformIndex = static_cast<int32>(EHotUpdatePlatform::Linux);
-				if (PlatformIndex >= 0 && PlatformIndex <= MaxPlatformIndex)
-				{
-					Info.Platform = static_cast<EHotUpdatePlatform>(PlatformIndex);
-				}
-				else
-				{
-					UE_LOG(LogHotUpdateEditor, Warning, TEXT("无效的平台索引 %d，使用默认值 Windows"), PlatformIndex);
-					Info.Platform = EHotUpdatePlatform::Windows;
-				}
-
-				FString CreatedTimeStr = VersionObj->GetStringField(TEXT("createdTime"));
-				FDateTime::ParseIso8601(*CreatedTimeStr, Info.CreatedTime);
-
-			Info.FileManifestPath = VersionObj->GetStringField(TEXT("fileManifestPath"));
-			Info.UtocPath = VersionObj->GetStringField(TEXT("utocPath"));
-			Info.AssetCount = VersionObj->GetIntegerField(TEXT("assetCount"));
-			Info.PackageSize = VersionObj->GetNumberField(TEXT("packageSize"));
-
-			// 迁移旧目录绝对路径：新位置文件确实存在时才替换，否则保留原路径保证未迁移的旧产物仍可用
-			const FString MigratedManifestPath = HotUpdateUtils::RemapLegacyBuildPath(Info.FileManifestPath);
-			if (!MigratedManifestPath.Equals(Info.FileManifestPath) && FPaths::FileExists(MigratedManifestPath))
-			{
-				Info.FileManifestPath = MigratedManifestPath;
-				bMigrated = true;
-			}
-			const FString MigratedUtocPath = HotUpdateUtils::RemapLegacyBuildPath(Info.UtocPath);
-			if (!MigratedUtocPath.Equals(Info.UtocPath) && FPaths::FileExists(MigratedUtocPath))
-			{
-				Info.UtocPath = MigratedUtocPath;
-				bMigrated = true;
-			}
-
-			TMap<EHotUpdatePlatform, FHotUpdateEditorVersionInfo>& PlatformMap = VersionRegistry.FindOrAdd(Info.VersionString);
-			PlatformMap.Add(Info.Platform, Info);
-		}
-	}
-
-	bRegistryLoaded = true;
-
-	// 有旧路径迁移时写回新位置，并清理旧位置的注册表文件
-	if (bMigrated && SaveVersionRegistry() && !RegistryPath.Equals(NewRegistryPath, ESearchCase::IgnoreCase))
-	{
-		IPlatformFile::GetPlatformPhysical().DeleteFile(*RegistryPath);
-	}
-
-	return true;
-}
-
-bool FHotUpdateVersionManager::SaveVersionRegistry()
-{
-	FString RegistryDir = HotUpdateUtils::GetBuildRootDir();
-	IPlatformFile::GetPlatformPhysical().CreateDirectoryTree(*RegistryDir);
-
-	TSharedPtr<FJsonObject> RootObject = MakeShareable(new FJsonObject);
-	TArray<TSharedPtr<FJsonValue>> VersionsArray;
-
-	for (const auto& Pair : VersionRegistry)
-	{
-		for (const auto& PlatformPair : Pair.Value)
-		{
-			const FHotUpdateEditorVersionInfo& Info = PlatformPair.Value;
-
-			TSharedPtr<FJsonObject> VersionObj = MakeShareable(new FJsonObject);
-			VersionObj->SetStringField(TEXT("versionString"), Info.VersionString);
-			VersionObj->SetNumberField(TEXT("packageKind"), static_cast<int32>(Info.PackageKind));
-			VersionObj->SetStringField(TEXT("baseVersion"), Info.BaseVersion);
-			VersionObj->SetNumberField(TEXT("platform"), static_cast<int32>(Info.Platform));
-			VersionObj->SetStringField(TEXT("createdTime"), Info.CreatedTime.ToIso8601());
-			VersionObj->SetStringField(TEXT("fileManifestPath"), Info.FileManifestPath);
-			VersionObj->SetStringField(TEXT("utocPath"), Info.UtocPath);
-			VersionObj->SetNumberField(TEXT("assetCount"), Info.AssetCount);
-			VersionObj->SetNumberField(TEXT("packageSize"), Info.PackageSize);
-
-			VersionsArray.Add(MakeShareable(new FJsonValueObject(VersionObj)));
-		}
-	}
-
-	RootObject->SetArrayField(TEXT("versions"), VersionsArray);
-
-	FString OutputString;
-	TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutputString);
-	FJsonSerializer::Serialize(RootObject.ToSharedRef(), Writer);
-
-	FString RegistryPath = RegistryDir / TEXT("VersionRegistry.json");
-	return FFileHelper::SaveStringToFile(OutputString, *RegistryPath, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	// 替换失败不代表磁盘一定没变。旧位置保留为恢复资料，绝不删除未知归属的表。
+	if (!bPrepared) Publish(Original);
+	else if (HotUpdateRegistry::Read(Paths, ReadBack, Diagnostics)) Publish(ReadBack);
+	else bRegistryLoaded = false;
+	Report();
+	return bLoad && bRegistryLoaded;
 }
 
 bool FHotUpdateVersionManager::ParseVersionString(const FString& VersionString, int32& OutMajor, int32& OutMinor, int32& OutPatch, int32& OutBuild)

@@ -13,6 +13,14 @@
 class HOTUPDATEEDITOR_API FHotUpdateVersionManager
 {
 public:
+	FHotUpdateVersionManager() = default;
+	/** 管理指定工程的注册表；默认使用当前工程 Saved。静态路径工具仍对应当前工程。 */
+	explicit FHotUpdateVersionManager(const FString& InSavedDir) : RegistrySavedDir(InSavedDir) {}
+
+	/** 旧 Builder 仍直接写目标目录，必须在首次写入前拒绝可见冲突。只读，不触发注册表迁移。 */
+	static bool CheckNewTarget(const FString& Version, EHotUpdatePlatform Platform,
+		const TArray<FString>& Directories, FString& OutError);
+
 	/**
 	 * 注册版本
 	 */
@@ -80,10 +88,9 @@ private:
 	 */
 	bool LoadVersionRegistry();
 
-	/**
-	 * 保存版本注册表
-	 */
-	bool SaveVersionRegistry();
+	/** 只有确认过的磁盘视图可以替换内存表。无增删时只处理管理页的历史路径迁移。 */
+	bool UpdateRegistry(const FHotUpdateEditorVersionInfo* Add,
+		const TArray<FString>& RemoveVersions, EHotUpdatePlatform Platform);
 
 	/**
 	 * 解析版本号
@@ -97,6 +104,8 @@ private:
 	static int32 CompareVersions(const FString& A, const FString& B);
 
 private:
+	FString RegistrySavedDir;
+
 	/// 版本注册表（版本号 -> 平台 -> 版本信息）
 	TMap<FString, TMap<EHotUpdatePlatform, FHotUpdateEditorVersionInfo>> VersionRegistry;
 

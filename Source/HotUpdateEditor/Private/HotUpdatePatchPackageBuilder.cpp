@@ -817,6 +817,12 @@ bool FHotUpdatePatchPackageBuilder::CreatePatchContainer(FPatchBuildContext& Ctx
 	Ctx.OutputDir = FPaths::Combine(Ctx.OutputDir, CurrentConfig.PatchVersion, PlatformStr);
 	FPaths::NormalizeDirectoryName(Ctx.OutputDir);
 
+	FString Conflict;
+	if (!FHotUpdateVersionManager::CheckNewTarget(CurrentConfig.PatchVersion, CurrentConfig.Platform, { Ctx.OutputDir }, Conflict))
+	{
+		CurrentResult = MakeErrorResult(Conflict);
+		return false;
+	}
 	IPlatformFile::GetPlatformPhysical().CreateDirectoryTree(*Ctx.OutputDir);
 
 	// 创建 Patch IoStore 容器
@@ -930,7 +936,11 @@ bool FHotUpdatePatchPackageBuilder::BuildAndRegisterManifest(FPatchBuildContext&
 	VersionInfo.AssetCount = Ctx.DiffReport.AddedAssets.Num() + Ctx.DiffReport.ModifiedAssets.Num() + Ctx.DiffReport.UnchangedAssets.Num();
 	VersionInfo.PackageSize = Ctx.PatchSize;
 
-	VersionManager.RegisterVersion(VersionInfo);
+	if (!VersionManager.RegisterVersion(VersionInfo))
+	{
+		CurrentResult = MakeErrorResult(TEXT("补丁版本注册失败，请核对版本冲突和本机注册表后再构建。"));
+		return false;
+	}
 
 	// 填充结果
 	Result.bSuccess = true;

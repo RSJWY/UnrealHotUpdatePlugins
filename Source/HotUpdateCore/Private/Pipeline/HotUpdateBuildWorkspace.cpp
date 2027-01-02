@@ -168,6 +168,34 @@ FHotUpdateBuildWorkspace::~FHotUpdateBuildWorkspace()
 	Release(Unobserved);
 }
 
+bool FHotUpdateBuildWorkspace::HasWriteAccess(const FHotUpdateBuildContext& Context) const
+{
+	return !Locks.IsEmpty() && Context.ResolvedPaths.WorkingDirectory == Work
+		&& FPaths::GetCleanFilename(Work) == Context.RunId.ToString(EGuidFormats::Digits) && OwnsWork();
+}
+
+bool FHotUpdateBuildWorkspace::LockOutput(const FString& Path, TArray<FHotUpdateDiagnostic>& Diagnostics)
+{
+	return Take(Path, TEXT("OutputLock"), Diagnostics);
+}
+
+bool FHotUpdateBuildWorkspace::Take(const FString& Path, FName Step, TArray<FHotUpdateDiagnostic>& Diagnostics)
+{
+	using namespace HotUpdateWorkspace;
+	const FString Key = LockKey(Path);
+	if (Key.IsEmpty()) return ErrorAt(Diagnostics, TEXT("InvalidLockPath"), Step, Path, TEXT("无法解析写入路径。"));
+	if (HeldKeys.Contains(Key)) return true;
+	auto Lock = MakeUnique<FLock>(Key);
+	if (!Lock->IsValid())
+	{
+		return Lock->bBusy ? ErrorAt(Diagnostics, TEXT("Busy"), Step, Path, TEXT("项目或输出目录正被占用。"))
+			: ErrorAt(Diagnostics, TEXT("LockFailed"), Step, Path, TEXT("无法取得操作系统写锁。"));
+	}
+	Locks.Add(MoveTemp(Lock));
+	HeldKeys.Add(Key);
+	return true;
+}
+
 bool FHotUpdateBuildWorkspace::Acquire(FHotUpdateBuildContext& Context, TArray<FHotUpdateDiagnostic>& Diagnostics)
 {
 	using namespace HotUpdateWorkspace;
@@ -178,23 +206,7 @@ bool FHotUpdateBuildWorkspace::Acquire(FHotUpdateBuildContext& Context, TArray<F
 	Project = FPaths::ConvertRelativePathToFull(Project);
 	FPaths::NormalizeDirectoryName(Project);
 	const FHotUpdateBuildPaths Paths(Project / TEXT("Saved"));
-	TArray<FString, TInlineAllocator<2>> HeldKeys;
-	const auto Take = [&](const FString& Path, FName Step)
-	{
-		const FString Key = LockKey(Path);
-		if (Key.IsEmpty()) return ErrorAt(Diagnostics, TEXT("InvalidLockPath"), Step, Path, TEXT("无法解析写入路径。"));
-		if (HeldKeys.Contains(Key)) return true;
-		auto Lock = MakeUnique<FLock>(Key);
-		if (!Lock->IsValid())
-		{
-			return Lock->bBusy ? ErrorAt(Diagnostics, TEXT("Busy"), Step, Path, TEXT("项目或输出目录正被占用。"))
-				: ErrorAt(Diagnostics, TEXT("LockFailed"), Step, Path, TEXT("无法取得操作系统写锁。"));
-		}
-		Locks.Add(MoveTemp(Lock));
-		HeldKeys.Add(Key);
-		return true;
-	};
-	if (!Take(Project, TEXT("ProjectLock"))) return false;
+	if (!Take(Project, TEXT("ProjectLock"), Diagnostics)) return false;
 	const auto& Request = *Context.Request;
 	FString Output = Request.OutputRoot;
 	if (Output.IsEmpty())
@@ -206,7 +218,7 @@ bool FHotUpdateBuildWorkspace::Acquire(FHotUpdateBuildContext& Context, TArray<F
 		default: Output = Paths.GetVersionsRootDir(); break;
 		}
 	}
-	if (!Take(Output, TEXT("OutputLock"))) return false;
+	if (!LockOutput(Output, Diagnostics)) return false;
 
 	for (const TCHAR* Name : { Minimal, Identity })
 	{
@@ -308,4 +320,5 @@ void FHotUpdateBuildWorkspace::Release(TArray<FHotUpdateDiagnostic>& Diagnostics
 		Work.Reset();
 	}
 	while (!Locks.IsEmpty()) Locks.RemoveAt(Locks.Num() - 1);
+	HeldKeys.Reset();
 }

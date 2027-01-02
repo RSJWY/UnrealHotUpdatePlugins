@@ -55,6 +55,9 @@ struct FHotUpdateBuildContext
 
 private:
 	friend class FHotUpdateBuildPipeline;
+	friend class FHotUpdateLocalCommit;
+	TSharedPtr<struct FHotUpdateLocalCommitState> LocalCommit;
+	bool bInCommitStep = false;
 	FHotUpdateBuildWorkspace* Workspace = nullptr;
 	TFunction<void(int32, int32, const FString&)> ReportItems;
 };

@@ -149,7 +149,7 @@ private:
 	struct FManifestWork;
 	FString CollectManifestInputs(FManifestWork& Work) const;
 	FString HashManifestFiles(FManifestWork& Work) const;
-	bool SaveManifestsAndRegister(FManifestWork& Work);
+	bool SaveManifestsAndRegister(FManifestWork& Work, FString& OutError);
 
 	/**
 	 * 解析平台打包输出目录（处理 Android 纹理格式命名）

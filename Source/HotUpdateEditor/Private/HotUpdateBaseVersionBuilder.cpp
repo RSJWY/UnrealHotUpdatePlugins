@@ -80,7 +80,13 @@ void FHotUpdateBaseVersionBuilder::BuildBaseVersion(const FHotUpdateBaseVersionB
 	CachedNonAssetChunkMapping.Reset();
 	CurrentConfig = Config;
 	FString VersionError;
-	if (!HotUpdateUtils::ApplyProjectVersion(Config.VersionString, VersionError))
+	const FString Archive = Config.OutputDirectory.IsEmpty() ? GetDefaultOutputDirectory() : Config.OutputDirectory;
+	const FString PlatformDir = HotUpdateUtils::GetPlatformDirName(Config.Platform, Config.AndroidTextureFormat);
+	const FString VersionDir = FHotUpdateVersionManager::GetVersionDir(Config.VersionString, Config.Platform, Config.AndroidTextureFormat);
+	if ((FHotUpdateVersionInfo::FromString(Config.VersionString).bIsValid
+			&& !FHotUpdateVersionManager::CheckNewTarget(Config.VersionString, Config.Platform,
+				{ Archive / Config.VersionString / PlatformDir, VersionDir }, VersionError))
+		|| !HotUpdateUtils::ApplyProjectVersion(Config.VersionString, VersionError))
 	{
 		BroadcastBuildResult(MakeErrorResult(VersionError));
 		return;
@@ -254,13 +260,6 @@ FHotUpdateBaseVersionBuildResult FHotUpdateBaseVersionBuilder::ExecuteBuildInter
 	{
 		return MakeErrorResult(TEXT("无法生成首包身份信息"));
 	}
-	// Isolate consecutive builds from stripped containers left by an earlier package.
-	const FString ReleasePaks = FHotUpdateVersionManager::GetVersionDir(CurrentConfig.VersionString, CurrentConfig.Platform, CurrentConfig.AndroidTextureFormat) / TEXT("Paks");
-	if (IFileManager::Get().DirectoryExists(*ReleasePaks) && !IFileManager::Get().DeleteDirectory(*ReleasePaks, false, true))
-	{
-		return MakeErrorResult(TEXT("无法清理上次构建的热更容器"));
-	}
-
 	// 2. 写入最小包配置
 	if (CurrentConfig.MinimalPackageConfig.bEnableMinimalPackage)
 	{
@@ -350,9 +349,10 @@ void FHotUpdateBaseVersionBuilder::FinishBuild(FHotUpdateBaseVersionBuildResult 
 			BroadcastBuildResult(MakeErrorResult(Error.IsEmpty() ? TEXT("构建已取消") : Error));
 			return;
 		}
-		if (!SaveManifestsAndRegister(*Work))
+		FString SaveError;
+		if (!SaveManifestsAndRegister(*Work, SaveError))
 		{
-			BroadcastBuildResult(MakeErrorResult(TEXT("发布清单生成失败")));
+			BroadcastBuildResult(MakeErrorResult(SaveError));
 			return;
 		}
 
@@ -986,9 +986,10 @@ FString FHotUpdateBaseVersionBuilder::HashManifestFiles(FManifestWork& Work) con
 	return {};
 }
 
-bool FHotUpdateBaseVersionBuilder::SaveManifestsAndRegister(FManifestWork& Work)
+bool FHotUpdateBaseVersionBuilder::SaveManifestsAndRegister(FManifestWork& Work, FString& OutError)
 {
 	check(IsInGameThread());
+	OutError = TEXT("发布清单生成失败");
 	const auto& PlatformDir = Work.PlatformDir;
 	const auto& VersionDir = Work.VersionDir;
 	auto& ContainerInfos = Work.Containers;
@@ -1079,8 +1080,13 @@ bool FHotUpdateBaseVersionBuilder::SaveManifestsAndRegister(FManifestWork& Work)
 	VersionInfo.FileManifestPath = FPaths::Combine(VersionDir, TEXT("filemanifest.json"));
 	VersionInfo.AssetCount = BaseAssets.Num() + PatchAssets.Num();
 
-	VersionManager.RegisterVersion(VersionInfo);
+	if (!VersionManager.RegisterVersion(VersionInfo))
+	{
+		OutError = TEXT("基础版本注册失败，请核对版本冲突和本机注册表后再构建。");
+		return false;
+	}
 
+	OutError.Reset();
 	UE_LOG(LogHotUpdateEditor, Log, TEXT("版本注册成功: %s"), *CurrentConfig.VersionString);
 
 	return true;
