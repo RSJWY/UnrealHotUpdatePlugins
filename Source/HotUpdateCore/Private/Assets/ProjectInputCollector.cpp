@@ -6,6 +6,7 @@
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "Math/UnrealMathUtility.h"
+#include "Misc/PathViews.h"
 
 namespace HotUpdateInputCollector
 {
@@ -82,7 +83,7 @@ namespace HotUpdateInputCollector
 		}
 		for (const FString& Directory : Out.Rules.NeverCookDirectories)
 		{
-			if (!Directory.IsEmpty() && Root.Path.StartsWith(Directory))
+			if (FPathViews::IsParentPathOf(Directory, Root.Path))
 			{
 				Out.Exclusions.Add({ Root.Path, EHotUpdateInputExclusion::NeverCook, Directory });
 				return true;
@@ -117,6 +118,17 @@ namespace HotUpdateInputCollector
 			{
 				Index = Out.UFSFiles.Add({ Candidate.Path, {} });
 			}
+			else if (!Out.UFSFiles[Index].LocalSourcePath.Equals(Candidate.Path, ESearchCase::CaseSensitive))
+			{
+				// FString 键忽略大小写，不能在投影前把另一份文件的原因并进来。
+				const FString* Content = Out.Mounts.Find(TEXT("/Game/"));
+				FStringView Relative;
+				FString Key = Content && FPathViews::TryMakeChildPathRelativeTo(Candidate.Path, *Content, Relative)
+					? TEXT("/Game/") + FString(Relative) : FString(FPathViews::GetCleanFilename(Candidate.Path));
+				Key.ReplaceInline(TEXT("\\"), TEXT("/"));
+				Fail(Out, EStatus::Incomplete, TEXT("KeyConflict"), TEXT("UFS 输入路径存在大小写冲突。"), Key);
+				return false;
+			}
 			Out.UFSFiles[Index].RootReasons.AddUnique(Candidate.Reason);
 		}
 		return true;
@@ -150,6 +162,13 @@ namespace HotUpdateInputCollector
 			}
 			if (!ExcludeRoot(Root, Out))
 			{
+				// 只核对直接选择；不改变注册表依赖目标的去重和遍历策略。
+				if (const FString* Existing = Seen.Find(Root.Path);
+					Existing && !Existing->Equals(Root.Path, ESearchCase::CaseSensitive))
+				{
+					Fail(Out, EStatus::Incomplete, TEXT("KeyConflict"), TEXT("直接选择的包名存在大小写冲突。"), Root.Path);
+					return false;
+				}
 				Reasons.FindOrAdd(Root.Path).AddUnique(Root.Reason);
 				Enqueue(Root.Path);
 			}

@@ -90,11 +90,13 @@ struct FHotUpdateProjectInputs
 	TArray<FHotUpdateInputPackage> TraversalOnly;
 	TArray<FHotUpdateDiagnostic> Diagnostics;
 
-	bool IsComplete() const
+	static bool IsCompleteStatus(EHotUpdateInputStatus InStatus)
 	{
-		return Status == EHotUpdateInputStatus::Ready || Status == EHotUpdateInputStatus::UFSOnly
-			|| Status == EHotUpdateInputStatus::Empty;
+		return InStatus == EHotUpdateInputStatus::Ready || InStatus == EHotUpdateInputStatus::UFSOnly
+			|| InStatus == EHotUpdateInputStatus::Empty;
 	}
+
+	bool IsComplete() const { return IsCompleteStatus(Status); }
 };
 
 struct FHotUpdateInputControl

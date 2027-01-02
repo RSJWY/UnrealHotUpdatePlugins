@@ -6,6 +6,7 @@
 #include "Async/Async.h"
 #include "HAL/PlatformProcess.h"
 #include "Misc/AutomationTest.h"
+#include "Snapshot/SourceSnapshot.h"
 
 namespace HotUpdateInputTests
 {
@@ -152,6 +153,60 @@ bool FHotUpdateInputScopeTest::RunTest(const FString& Parameters)
 		{
 			return Package.IsRoot() && Package.bDependenciesComplete && Package.SoftDependencies.Contains(TEXT("/Game/No/Referenced"));
 		}));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHotUpdateNeverCookBoundaryTest, "HotUpdate.Core.Snapshot.Input.Memory.NeverCookBoundary",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::EngineFilter)
+
+bool FHotUpdateNeverCookBoundaryTest::RunTest(const FString& Parameters)
+{
+	using namespace HotUpdateInputTests;
+	FMemorySource Source;
+	Source.Selection.PackageRoots = {
+		{ TEXT("/Game/UI/Menu"), { EOrigin::AlwaysCook, TEXT("/Game") } },
+		{ TEXT("/Game/UI2/Menu"), { EOrigin::AlwaysCook, TEXT("/Game") } }
+	};
+	Source.Add(TEXT("/Game/UI2/Menu"));
+	for (const TCHAR* Directory : { TEXT("/Game/UI"), TEXT("/Game/UI/"), TEXT("\\Game\\UI") })
+	{
+		Source.Selection.Rules.NeverCookDirectories = { Directory };
+		const auto Result = FHotUpdateProjectInputCollector::Collect(Source);
+		TestTrue(Directory, Result.IsComplete() && Result.Exclusions.Num() == 1
+			&& Result.Exclusions[0].PackageName == TEXT("/Game/UI/Menu") && Result.Packages.Num() == 1
+			&& Result.Packages[0].PackageName == TEXT("/Game/UI2/Menu"));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FHotUpdateInputCaseConflictTest, "HotUpdate.Core.Snapshot.Input.Memory.CaseConflicts",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::CommandletContext | EAutomationTestFlags::EngineFilter)
+
+bool FHotUpdateInputCaseConflictTest::RunTest(const FString& Parameters)
+{
+	using namespace HotUpdateInputTests;
+	FMemorySource Source;
+	Source.Selection.Mounts.Add(TEXT("/Game/"), TEXT("X:/Content/"));
+	const auto CheckConflict = [&](const TCHAR* Key)
+	{
+		const auto Inputs = FHotUpdateProjectInputCollector::Collect(Source);
+		const auto Snapshot = FHotUpdateSourceSnapshotBuilder::Build({}, Inputs);
+		TestTrue(Key, HasError(Inputs, TEXT("KeyConflict"), Key) && Source.Queries.IsEmpty()
+			&& !Snapshot.IsComplete() && Snapshot.Entries.IsEmpty() && Snapshot.Diagnostics.Num() == 1
+			&& Snapshot.Diagnostics[0].Code == TEXT("KeyConflict")
+			&& Snapshot.Diagnostics[0].ResourceKey.Equals(Key, ESearchCase::CaseSensitive));
+	};
+	Source.Selection.PackageRoots = {
+		{ TEXT("/Game/Test/Hero"), { EOrigin::AlwaysCook, TEXT("/Game/Test") } },
+		{ TEXT("/Game/Test/hero"), { EOrigin::Explicit, {} } }
+	};
+	CheckConflict(TEXT("/Game/Test/hero"));
+	Source.Selection.PackageRoots.Reset();
+	Source.Selection.UFSFiles = {
+		{ TEXT("X:/Content/Test/HUD.json"), { EOrigin::StageAsUFS, TEXT("/Game/Test") } },
+		{ TEXT("X:/Content/Test/hud.json"), { EOrigin::Explicit, {} } }
+	};
+	CheckConflict(TEXT("/Game/Test/hud.json"));
 	return true;
 }
 

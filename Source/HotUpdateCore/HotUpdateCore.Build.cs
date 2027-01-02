@@ -10,5 +10,7 @@ public class HotUpdateCore : ModuleRules
 		bLegacyPublicIncludePaths = false;
 
 		PublicDependencyModuleNames.Add("Core");
+		// Only the source scanner needs package-name syntax and the runtime Blueprint file utility.
+		PrivateDependencyModuleNames.AddRange(new[] { "CoreUObject", "Engine", "HotUpdate" });
 	}
 }
